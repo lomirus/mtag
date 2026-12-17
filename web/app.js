@@ -658,7 +658,7 @@ function renderFolderTree() {
       const indent = 6 + depth * 14;
       html.push(`
         <div class="tree-row ${active ? "active" : ""}" data-fid="${f.id}" style="padding-left:${indent}px">
-          <span class="tree-caret" data-toggle="${f.id}">${hasChildren ? (expanded ? "▾" : "▸") : ""}</span>
+          <span class="tree-caret"${hasChildren ? ` data-toggle="${f.id}"` : ""}>${hasChildren ? (expanded ? "▾" : "▸") : ""}</span>
           <span class="tree-label" title="${escapeHtml(f.rel_path || f.name)}">${escapeHtml(f.name)}</span>
           ${f.is_series ? `<span class="series-dot">${escapeHtml(t("seriesBadge"))}</span>` : ""}
           <span class="muted-count">${f.file_count}</span>
