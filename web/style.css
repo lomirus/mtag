@@ -554,16 +554,26 @@ body.resizing * {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 2px 8px;
+  padding: 2px 9px;
   border-radius: 999px;
   font-size: 12px;
   background: var(--bg);
   border: 1px solid var(--border-strong);
+  color: var(--text);
+}
+
+.active-pill.include {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 500;
 }
 
 .active-pill.exclude {
-  border-color: #fca5a5;
+  background: var(--danger-soft);
+  border-color: var(--danger);
   color: var(--danger);
+  font-weight: 500;
 }
 
 .active-pill button {
@@ -571,9 +581,14 @@ body.resizing * {
   background: none;
   cursor: pointer;
   padding: 0;
-  color: var(--text-muted);
+  color: inherit;
+  opacity: 0.65;
   font-size: 14px;
   line-height: 1;
+}
+
+.active-pill button:hover {
+  opacity: 1;
 }
 
 .clear-filters-btn {

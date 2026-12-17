@@ -453,7 +453,7 @@ function renderActiveFiltersBar() {
     pills.push(`<span class="active-pill">${escapeHtml(t("filterUntaggedOnly"))} <button data-clear="untagged">&times;</button></span>`);
   }
   for (const tag of state.tagsAll) {
-    pills.push(`<span class="active-pill">${escapeHtml(t("filterInclude", { tag }))} <button data-clear-inc="${escapeHtml(tag)}">&times;</button></span>`);
+    pills.push(`<span class="active-pill include">${escapeHtml(t("filterInclude", { tag }))} <button data-clear-inc="${escapeHtml(tag)}">&times;</button></span>`);
   }
   for (const x of state.tagsExclude) {
     pills.push(`<span class="active-pill exclude">${escapeHtml(t("filterExclude", { tag: x }))} <button data-clear-exc="${escapeHtml(x)}">&times;</button></span>`);
