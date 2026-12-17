@@ -32,7 +32,6 @@
           <button type="button" id="btn-view-grid" class="seg-btn" data-i18n="viewGrid">Grid</button>
         </div>
         <button type="button" id="btn-rescan" class="btn-ghost" data-i18n="rescan" data-i18n-title="rescanTitle">Rescan</button>
-        <button type="button" id="btn-add-root" class="btn-ghost" data-i18n="addDir">+ Add Folder</button>
         <button type="button" id="btn-settings" class="btn-ghost" data-i18n="settings" data-i18n-title="settingsTitle">Settings</button>
       </div>
     </header>
@@ -188,7 +187,10 @@
         <div class="setting-divider"></div>
 
         <div>
-          <div class="insp-section-title" data-i18n="settingsRoots">Mounted Directories</div>
+          <div class="setting-section-head">
+            <div class="insp-section-title" style="margin-bottom:0;" data-i18n="settingsRoots">Mounted Directories</div>
+            <button type="button" id="btn-settings-add-root" class="btn-ghost" style="height:26px;padding:0 10px;font-size:12px;" data-i18n="addDir">+ Add Folder</button>
+          </div>
           <div id="settings-roots-list" class="roots-list"></div>
         </div>
       </div>

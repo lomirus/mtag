@@ -1269,6 +1269,13 @@ body.resizing * {
   margin: 4px 0;
 }
 
+.setting-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
 .roots-list {
   display: flex;
   flex-direction: column;

@@ -1660,7 +1660,10 @@ function initEvents() {
     refreshContent();
   });
 
-  $("btn-add-root").addEventListener("click", openScanModal);
+  $("btn-settings-add-root").addEventListener("click", () => {
+    closeSettingsModal();
+    openScanModal();
+  });
   $("btn-close-scan").addEventListener("click", closeScanModal);
   $("btn-cancel-scan").addEventListener("click", closeScanModal);
   $("btn-pick-folder").addEventListener("click", toggleDirBrowser);
