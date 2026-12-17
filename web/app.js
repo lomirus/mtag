@@ -10,6 +10,7 @@ const state = {
   sortBy: "episode",
   sortDir: "asc",
   view: "list", // list | grid
+  doubleClickAction: "web", // web | system
 
   roots: [],
   folders: [],
@@ -186,10 +187,25 @@ async function loadSettings() {
     if (s?.language) {
       setLang(s.language);
     }
+    if (s?.double_click_action === "system" || s?.double_click_action === "web") {
+      state.doubleClickAction = s.double_click_action;
+    }
   } catch {
     applyStaticI18n();
   }
-  syncLanguageSelect();
+  syncSettingsControls();
+}
+
+async function saveSettingsToServer() {
+  try {
+    await api("/api/settings", {
+      method: "PUT",
+      body: JSON.stringify({
+        language: getLang(),
+        double_click_action: state.doubleClickAction,
+      }),
+    });
+  } catch {}
 }
 
 async function refreshMeta() {
@@ -798,7 +814,11 @@ function bindItemEvents(area) {
       selectFile(fid);
     });
     el.addEventListener("dblclick", () => {
-      openPlayerModal(fid);
+      if (state.doubleClickAction === "system") {
+        api(`/api/files/${fid}/open`, { method: "POST" });
+      } else {
+        openPlayerModal(fid);
+      }
     });
   });
 }
@@ -1013,15 +1033,20 @@ function splitTagInput(raw) {
 
 // --- Settings modal ---
 
-function syncLanguageSelect() {
+function syncSettingsControls() {
   const sel = $("select-language");
-  if (!sel) return;
-  if (!sel.options.length) {
-    sel.innerHTML = LANGUAGES.map(
-      (l) => `<option value="${l.code}">${escapeHtml(l.label)}</option>`
-    ).join("");
+  if (sel) {
+    if (!sel.options.length) {
+      sel.innerHTML = LANGUAGES.map(
+        (l) => `<option value="${l.code}">${escapeHtml(l.label)}</option>`
+      ).join("");
+    }
+    sel.value = getLang();
   }
-  sel.value = getLang();
+  const dbl = $("select-dblclick");
+  if (dbl) {
+    dbl.value = state.doubleClickAction;
+  }
 }
 
 function renderSettingsRoots() {
@@ -1062,7 +1087,7 @@ function renderSettingsRoots() {
 }
 
 function openSettingsModal() {
-  syncLanguageSelect();
+  syncSettingsControls();
   renderSettingsRoots();
   $("modal-settings").classList.remove("hidden");
 }
@@ -1569,13 +1594,14 @@ function initEvents() {
   $("select-language").addEventListener("change", async (e) => {
     const lang = e.target.value;
     setLang(lang);
+    syncSettingsControls();
     rerenderDynamicViews();
-    try {
-      await api("/api/settings", {
-        method: "PUT",
-        body: JSON.stringify({ language: lang }),
-      });
-    } catch {}
+    await saveSettingsToServer();
+  });
+
+  $("select-dblclick").addEventListener("change", async (e) => {
+    state.doubleClickAction = e.target.value === "system" ? "system" : "web";
+    await saveSettingsToServer();
   });
 
   $("btn-cancel-running-scan").addEventListener("click", cancelRunningScan);
@@ -1617,7 +1643,7 @@ function initEvents() {
 }
 
 applyStaticI18n();
-syncLanguageSelect();
+syncSettingsControls();
 loadViewPrefs();
 applyStateFromUrl();
 history.replaceState({ navKey: state.navKey }, "", window.location.pathname + window.location.search);

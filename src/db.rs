@@ -153,13 +153,25 @@ pub struct StatsSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
+    #[serde(default = "default_language")]
     pub language: String,
+    #[serde(default = "default_double_click_action")]
+    pub double_click_action: String,
+}
+
+fn default_language() -> String {
+    "en".to_string()
+}
+
+fn default_double_click_action() -> String {
+    "web".to_string()
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            language: "en".to_string(),
+            language: default_language(),
+            double_click_action: default_double_click_action(),
         }
     }
 }
@@ -350,6 +362,19 @@ impl Database {
                 settings.language = lang;
             }
         }
+        if let Some(action) = self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'double_click_action'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            if matches!(action.as_str(), "web" | "system") {
+                settings.double_click_action = action;
+            }
+        }
         Ok(settings)
     }
 
@@ -360,10 +385,21 @@ impl Database {
                 settings.language
             ));
         }
+        if !matches!(settings.double_click_action.as_str(), "web" | "system") {
+            return Err(anyhow!(
+                "Unsupported double_click_action '{}'. Allowed: web, system",
+                settings.double_click_action
+            ));
+        }
         self.conn.execute(
             "INSERT INTO settings (key, value) VALUES ('language', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![settings.language],
+        )?;
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('double_click_action', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![settings.double_click_action],
         )?;
         self.get_settings()
     }
