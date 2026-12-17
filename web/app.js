@@ -107,10 +107,24 @@ function buildUrlFromState() {
   if (state.sortDir && !(state.sortBy === "episode" && state.sortDir === "asc")) {
     params.set("dir", state.sortDir);
   }
-  if (!state.collapseSeries) params.set("collapse", "0");
-  if (state.view === "grid") params.set("view", "grid");
   const qs = params.toString();
   return qs ? `/?${qs}` : "/";
+}
+
+function loadViewPrefs() {
+  try {
+    const savedView = localStorage.getItem("mtag_view");
+    if (savedView === "grid" || savedView === "list") {
+      state.view = savedView;
+    }
+    const savedCollapse = localStorage.getItem("mtag_collapse_series");
+    if (savedCollapse === "0" || savedCollapse === "1") {
+      state.collapseSeries = savedCollapse === "1";
+    }
+  } catch {}
+  $("chk-collapse-series").checked = state.collapseSeries;
+  $("btn-view-list").classList.toggle("active", state.view === "list");
+  $("btn-view-grid").classList.toggle("active", state.view === "grid");
 }
 
 function syncUrl({ replace = false } = {}) {
@@ -144,16 +158,11 @@ function applyStateFromUrl() {
   state.tagsExclude = params.getAll("exclude").filter(Boolean);
   state.sortBy = params.get("sort") || "episode";
   state.sortDir = params.get("dir") === "desc" ? "desc" : "asc";
-  state.collapseSeries = params.get("collapse") !== "0";
-  state.view = params.get("view") === "grid" ? "grid" : "list";
   state.selectedFileId = null;
   state.selectedFile = null;
 
   // Sync topbar controls
   $("search-input").value = state.query;
-  $("chk-collapse-series").checked = state.collapseSeries;
-  $("btn-view-list").classList.toggle("active", state.view === "list");
-  $("btn-view-grid").classList.toggle("active", state.view === "grid");
 }
 
 // --- Data loading ---
@@ -1472,7 +1481,7 @@ function initEvents() {
 
   $("chk-collapse-series").addEventListener("change", (e) => {
     state.collapseSeries = e.target.checked;
-    syncUrl({ replace: true });
+    try { localStorage.setItem("mtag_collapse_series", state.collapseSeries ? "1" : "0"); } catch {}
     refreshContent();
   });
 
@@ -1480,7 +1489,7 @@ function initEvents() {
     state.view = "list";
     $("btn-view-list").classList.add("active");
     $("btn-view-grid").classList.remove("active");
-    syncUrl({ replace: true });
+    try { localStorage.setItem("mtag_view", "list"); } catch {}
     renderContentArea();
   });
 
@@ -1488,7 +1497,7 @@ function initEvents() {
     state.view = "grid";
     $("btn-view-grid").classList.add("active");
     $("btn-view-list").classList.remove("active");
-    syncUrl({ replace: true });
+    try { localStorage.setItem("mtag_view", "grid"); } catch {}
     renderContentArea();
   });
 
@@ -1576,6 +1585,7 @@ function initEvents() {
 
 applyStaticI18n();
 syncLanguageSelect();
+loadViewPrefs();
 applyStateFromUrl();
 initPaneResizers();
 initEvents();
