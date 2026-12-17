@@ -2086,7 +2086,7 @@ function renderSettingsRootOptions() {
             <span class="rule-dim-name">${escapeHtml(rule.dimension)}</span>
             ${badges.join("")}
           </div>
-          <button type="button" class="btn-ghost" data-del-rule="${escapeHtml(rule.dimension)}" style="height:24px;padding:0 8px;font-size:11.5px;">&times;</button>
+          <button type="button" class="rule-del-btn" data-del-rule="${escapeHtml(rule.dimension)}" aria-label="${escapeHtml(t("removeTagTitle"))}"><svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
         </div>
       `;
     })
