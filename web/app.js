@@ -12,6 +12,7 @@ const state = {
   sortDir: "asc",
   view: "list", // list | grid
   doubleClickAction: "web", // web | system
+  hideFilteredTags: false,
 
   roots: [],
   folders: [],
@@ -299,6 +300,9 @@ async function loadSettings() {
     if (s?.double_click_action === "system" || s?.double_click_action === "web") {
       state.doubleClickAction = s.double_click_action;
     }
+    if (typeof s?.hide_filtered_tags === "boolean") {
+      state.hideFilteredTags = s.hide_filtered_tags;
+    }
   } catch {
     applyStaticI18n();
   }
@@ -313,6 +317,7 @@ async function saveSettingsToServer() {
       body: JSON.stringify({
         language: getLang(),
         double_click_action: state.doubleClickAction,
+        hide_filtered_tags: state.hideFilteredTags,
       }),
     });
   } catch {}
@@ -1019,9 +1024,11 @@ function renderContentArea(targetScrollTop = 0) {
   }
 }
 
-function renderTagInlineHtml(tags) {
+function renderTagInlineHtml(tags, hiddenTagSet = null) {
   if (!tags || !tags.length) return `<span class="muted">-</span>`;
-  return `<div class="tag-inline-list">${tags
+  const visible = hiddenTagSet ? tags.filter((tag) => !hiddenTagSet.has(tag.full)) : tags;
+  if (!visible.length) return `<span class="muted">-</span>`;
+  return `<div class="tag-inline-list">${visible
     .map(
       (tag) =>
         `<span class="tag-badge ${getDimToneClass(tag.dimension)} ${tag.inherited ? "inherited" : ""}" title="${escapeHtml(tag.full)}">${escapeHtml(tag.name)}</span>`
@@ -1029,7 +1036,7 @@ function renderTagInlineHtml(tags) {
     .join("")}</div>`;
 }
 
-function renderListRowHtml(item, showFolderOrigin) {
+function renderListRowHtml(item, showFolderOrigin, hiddenTagSet = null) {
   if (item.kind === "folder") {
     const d = item.v;
     const selected = state.selectedFolderId === d.id;
@@ -1048,7 +1055,7 @@ function renderListRowHtml(item, showFolderOrigin) {
         <td class="muted">${escapeHtml(t("folderKind", { count: d.file_count }))}</td>
         <td class="muted">${d.total_duration_sec > 0 ? formatDuration(d.total_duration_sec) : "-"}</td>
         <td class="muted">${d.total_size > 0 ? formatSize(d.total_size) : "-"}</td>
-        <td class="tags-cell">${renderTagInlineHtml(d.tags)}</td>
+        <td class="tags-cell">${renderTagInlineHtml(d.tags, hiddenTagSet)}</td>
       </tr>
     `;
   }
@@ -1070,7 +1077,7 @@ function renderListRowHtml(item, showFolderOrigin) {
         <td class="muted">${escapeHtml(t("seriesCollection"))}</td>
         <td class="muted">${s.total_duration_sec > 0 ? formatDuration(s.total_duration_sec) : "-"}</td>
         <td class="muted">${formatSize(s.total_size)}</td>
-        <td class="tags-cell">${renderTagInlineHtml(s.tags)}</td>
+        <td class="tags-cell">${renderTagInlineHtml(s.tags, hiddenTagSet)}</td>
       </tr>
     `;
   }
@@ -1102,13 +1109,15 @@ function renderListRowHtml(item, showFolderOrigin) {
       <td class="muted">${escapeHtml(dim)}</td>
       <td class="muted">${formatDuration(f.duration_sec)}</td>
       <td class="muted">${formatSize(f.size)}</td>
-      <td class="tags-cell">${renderTagInlineHtml(f.tags)}</td>
+      <td class="tags-cell">${renderTagInlineHtml(f.tags, hiddenTagSet)}</td>
     </tr>
   `;
 }
 
 function renderListView(area, data, gen, targetScrollTop) {
   const showFolderOrigin = state.folderId == null || hasActiveFilters();
+  const hiddenTagSet =
+    state.hideFilteredTags && state.tagsAll.length > 0 ? new Set(state.tagsAll) : null;
   const items = [];
   let selectedIdx = -1;
   for (const d of data.subfolders) {
@@ -1141,7 +1150,7 @@ function renderListView(area, data, gen, targetScrollTop) {
 
   const initialHtml = [];
   for (let i = 0; i < rendered; i++) {
-    initialHtml.push(renderListRowHtml(items[i], showFolderOrigin));
+    initialHtml.push(renderListRowHtml(items[i], showFolderOrigin, hiddenTagSet));
   }
 
   area.innerHTML = `
@@ -1166,7 +1175,7 @@ function renderListView(area, data, gen, targetScrollTop) {
       const nextEnd = Math.min(items.length, rendered + LIST_CHUNK_SIZE);
       const chunk = [];
       for (let i = rendered; i < nextEnd; i++) {
-        chunk.push(renderListRowHtml(items[i], showFolderOrigin));
+        chunk.push(renderListRowHtml(items[i], showFolderOrigin, hiddenTagSet));
       }
       tbody.insertAdjacentHTML("beforeend", chunk.join(""));
       rendered = nextEnd;
@@ -1642,6 +1651,10 @@ function syncSettingsControls() {
   const dbl = $("select-dblclick");
   if (dbl) {
     dbl.value = state.doubleClickAction;
+  }
+  const hideFiltered = $("chk-hide-filtered-tags");
+  if (hideFiltered) {
+    hideFiltered.checked = Boolean(state.hideFilteredTags);
   }
 }
 
@@ -2792,6 +2805,12 @@ function initEvents() {
 
   $("select-dblclick").addEventListener("change", async (e) => {
     state.doubleClickAction = e.target.value === "system" ? "system" : "web";
+    await saveSettingsToServer();
+  });
+
+  $("chk-hide-filtered-tags").addEventListener("change", async (e) => {
+    state.hideFilteredTags = Boolean(e.target.checked);
+    renderContentArea();
     await saveSettingsToServer();
   });
 

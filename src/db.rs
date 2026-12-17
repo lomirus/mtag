@@ -242,6 +242,8 @@ pub struct AppSettings {
     pub language: String,
     #[serde(default = "default_double_click_action")]
     pub double_click_action: String,
+    #[serde(default)]
+    pub hide_filtered_tags: bool,
 }
 
 fn default_language() -> String {
@@ -257,6 +259,7 @@ impl Default for AppSettings {
         Self {
             language: default_language(),
             double_click_action: default_double_click_action(),
+            hide_filtered_tags: false,
         }
     }
 }
@@ -498,6 +501,17 @@ impl Database {
                 settings.double_click_action = action;
             }
         }
+        if let Some(hide_filtered) = self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'hide_filtered_tags'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            settings.hide_filtered_tags = matches!(hide_filtered.as_str(), "1" | "true");
+        }
         Ok(settings)
     }
 
@@ -523,6 +537,11 @@ impl Database {
             "INSERT INTO settings (key, value) VALUES ('double_click_action', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![settings.double_click_action],
+        )?;
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('hide_filtered_tags', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![if settings.hide_filtered_tags { "1" } else { "0" }],
         )?;
         self.get_settings()
     }

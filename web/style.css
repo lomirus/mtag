@@ -1272,12 +1272,15 @@ body.resizing * {
 }
 
 .modal-card {
-  width: 460px;
+  width: 480px;
   max-width: 92vw;
+  max-height: 88vh;
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 8px;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
 .modal-header {
@@ -1287,6 +1290,7 @@ body.resizing * {
   padding: 12px 16px;
   border-bottom: 1px solid var(--border);
   font-weight: 500;
+  flex-shrink: 0;
 }
 
 .icon-close {
@@ -1308,8 +1312,13 @@ body.resizing * {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  max-height: 75vh;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+}
+
+.modal-body > * {
+  flex-shrink: 0;
 }
 
 .modal-desc {
@@ -1436,6 +1445,7 @@ body.resizing * {
   padding: 12px 16px;
   border-top: 1px solid var(--border);
   background: var(--bg-subtle);
+  flex-shrink: 0;
 }
 
 /* 播放弹窗 */
