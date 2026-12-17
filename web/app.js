@@ -658,18 +658,21 @@ function renderListView(area, data) {
 
   for (const d of data.subfolders) {
     const selected = state.selectedFolderId === d.id;
+    const thumb = d.cover_file_id
+      ? `<img class="row-thumb" src="/api/thumbs/${d.cover_file_id}" alt="" loading="lazy" />`
+      : `<span class="row-icon">📁</span>`;
     rows.push(`
       <tr class="explorer-row ${selected ? "selected" : ""}" data-folder-open="${d.id}">
         <td>
           <div class="name-cell">
-            <span class="row-icon">📁</span>
+            ${thumb}
             <span class="truncate">${escapeHtml(d.name)}</span>
             ${d.is_series ? `<span class="series-dot">${escapeHtml(t("seriesBadge"))}</span>` : ""}
           </div>
         </td>
         <td class="muted">${escapeHtml(t("folderKind", { count: d.file_count }))}</td>
-        <td class="muted">-</td>
-        <td class="muted">-</td>
+        <td class="muted">${d.total_duration_sec > 0 ? formatDuration(d.total_duration_sec) : "-"}</td>
+        <td class="muted">${d.total_size > 0 ? formatSize(d.total_size) : "-"}</td>
         <td>${renderTagInlineHtml(d.tags)}</td>
       </tr>
     `);
@@ -781,16 +784,20 @@ function renderGridView(area, data) {
     const cards = [];
     for (const d of data.subfolders) {
       const selected = state.selectedFolderId === d.id;
+      const thumb = d.cover_file_id
+        ? `<img src="/api/thumbs/${d.cover_file_id}" alt="" loading="lazy" />`
+        : `<span class="thumb-placeholder">📁</span>`;
       cards.push(`
         <div class="grid-card ${selected ? "selected" : ""}" data-folder-open="${d.id}">
           <div class="grid-thumb-wrap">
-            <span class="thumb-placeholder">📁</span>
+            ${thumb}
             <span class="thumb-corner">${escapeHtml(t("itemsUnit", { count: d.file_count }))}</span>
           </div>
           <div class="grid-card-body">
             <div class="grid-card-title" title="${escapeHtml(d.name)}">${escapeHtml(d.name)}</div>
             <div class="grid-card-meta">
               <span>${escapeHtml(d.is_series ? t("gridSeriesFolderSubtitle") : t("gridFolderSubtitle"))}</span>
+              <span>${d.total_size > 0 ? formatSize(d.total_size) : ""}</span>
             </div>
           </div>
         </div>
@@ -980,8 +987,11 @@ function renderInspector() {
   if (folder) {
     const seriesCard = state.browseData?.series_cards?.find((s) => s.folder_id === folder.id);
     const isSelectedItem = Boolean(selectedFolderObj);
-    const coverHtml = seriesCard?.cover_file_id
-      ? `<div class="insp-preview" id="insp-folder-enter-preview"><img src="/api/thumbs/${seriesCard.cover_file_id}" alt="" /></div>`
+    const coverId = seriesCard?.cover_file_id || folder.cover_file_id;
+    const totalSize = seriesCard ? seriesCard.total_size : folder.total_size;
+    const totalDur = seriesCard ? seriesCard.total_duration_sec : folder.total_duration_sec;
+    const coverHtml = coverId
+      ? `<div class="insp-preview" id="insp-folder-enter-preview"><img src="/api/thumbs/${coverId}" alt="" /></div>`
       : "";
     const tagPills = folder.tags.length
       ? folder.tags
@@ -1017,8 +1027,8 @@ function renderInspector() {
         <div class="insp-section-title">${escapeHtml(t("fileProps"))}</div>
         <div class="insp-kv">
           <span class="insp-k">${escapeHtml(t("propId"))}</span><span class="insp-v mono">#${folder.id}</span>
-          <span class="insp-k">${escapeHtml(t("colSize"))}</span><span class="insp-v">${seriesCard ? formatSize(seriesCard.total_size) : t("itemsUnit", { count: folder.file_count })}</span>
-          ${seriesCard?.total_duration_sec > 0 ? `<span class="insp-k">${escapeHtml(t("propDuration"))}</span><span class="insp-v">${formatDuration(seriesCard.total_duration_sec)}</span>` : ""}
+          <span class="insp-k">${escapeHtml(t("colSize"))}</span><span class="insp-v">${totalSize > 0 ? formatSize(totalSize) : t("itemsUnit", { count: folder.file_count })}</span>
+          ${totalDur > 0 ? `<span class="insp-k">${escapeHtml(t("propDuration"))}</span><span class="insp-v">${formatDuration(totalDur)}</span>` : ""}
           <span class="insp-k">${escapeHtml(t("propPath"))}</span><span class="insp-v">${escapeHtml(folder.rel_path || "/")}</span>
         </div>
       </div>

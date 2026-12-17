@@ -59,6 +59,9 @@ pub struct FolderEntry {
     pub name: String,
     pub is_series: bool,
     pub file_count: i64,
+    pub total_size: i64,
+    pub total_duration_sec: f64,
+    pub cover_file_id: Option<i64>,
     pub tags: Vec<TagBadge>,
 }
 
@@ -1264,43 +1267,72 @@ impl Database {
 
     pub fn list_folder_tree(&self) -> Result<Vec<FolderEntry>> {
         let ctx = self.load_context()?;
-        // 统计每个文件夹下（含子孙）的有效文件数
-        let mut counts: HashMap<i64, i64> = HashMap::new();
-        {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT folder_id FROM files WHERE missing = 0")?;
-            let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
-            for row in rows {
-                let fid = row?;
-                if let Some(chain) = ctx.ancestors.get(&fid) {
-                    for &anc in chain {
-                        *counts.entry(anc).or_default() += 1;
-                    }
-                }
-            }
-        }
+        let agg = self.compute_folder_aggregates(&ctx)?;
 
         let mut list: Vec<FolderEntry> = ctx
             .folders_map
             .values()
-            .map(|f| FolderEntry {
-                id: f.id,
-                root_id: f.root_id,
-                parent_id: f.parent_id,
-                rel_path: f.rel_path.clone(),
-                name: f.name.clone(),
-                is_series: f.is_series,
-                file_count: *counts.get(&f.id).unwrap_or(&0),
-                tags: ctx.build_folder_badges(f.id),
+            .map(|f| {
+                let a = agg.get(&f.id);
+                FolderEntry {
+                    id: f.id,
+                    root_id: f.root_id,
+                    parent_id: f.parent_id,
+                    rel_path: f.rel_path.clone(),
+                    name: f.name.clone(),
+                    is_series: f.is_series,
+                    file_count: a.map(|x| x.file_count).unwrap_or(0),
+                    total_size: a.map(|x| x.total_size).unwrap_or(0),
+                    total_duration_sec: a.map(|x| x.total_duration_sec).unwrap_or(0.0),
+                    cover_file_id: a.and_then(|x| x.cover_file_id),
+                    tags: ctx.build_folder_badges(f.id),
+                }
             })
             .collect();
         list.sort_by(|a, b| {
             a.root_id
                 .cmp(&b.root_id)
-                .then_with(|| a.rel_path.to_lowercase().cmp(&b.rel_path.to_lowercase()))
+                .then_with(|| natural_cmp(&a.rel_path, &b.rel_path))
         });
         Ok(list)
+    }
+
+    fn compute_folder_aggregates(&self, ctx: &QueryContext) -> Result<HashMap<i64, FolderAgg>> {
+        let mut agg: HashMap<i64, FolderAgg> = HashMap::new();
+        let mut stmt = self.conn.prepare(
+            "SELECT id, folder_id, media_type, size, duration_sec, filename
+             FROM files WHERE missing = 0",
+        )?;
+        let mut all_files: Vec<(i64, i64, String, i64, Option<f64>, String)> = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        // Natural order so episode 1 is preferred as folder cover thumbnail
+        all_files.sort_by(|a, b| natural_cmp(&a.5, &b.5));
+
+        for (file_id, fid, media_type, size, dur, _) in all_files {
+            let can_thumb = media_type == "video" || media_type == "image";
+            if let Some(chain) = ctx.ancestors.get(&fid) {
+                for &anc in chain {
+                    let entry = agg.entry(anc).or_default();
+                    entry.file_count += 1;
+                    entry.total_size += size;
+                    entry.total_duration_sec += dur.unwrap_or(0.0);
+                    if can_thumb && entry.cover_file_id.is_none() {
+                        entry.cover_file_id = Some(file_id);
+                    }
+                }
+            }
+        }
+        Ok(agg)
     }
 
     pub fn list_tags_with_counts(&self) -> Result<Vec<TagSummary>> {
@@ -1612,17 +1644,25 @@ impl Database {
             final_files
         };
 
+        let folder_agg = self.compute_folder_aggregates(&ctx)?;
+
         // 当前目录与面包屑 + 直接子文件夹（仅在无过滤条件且指定 folder_id 时返回子文件夹列表，像系统资源管理器一样）
         let current_folder = filter.folder_id.and_then(|fid| {
-            ctx.folders_map.get(&fid).map(|f| FolderEntry {
-                id: f.id,
-                root_id: f.root_id,
-                parent_id: f.parent_id,
-                rel_path: f.rel_path.clone(),
-                name: f.name.clone(),
-                is_series: f.is_series,
-                file_count: 0,
-                tags: ctx.build_folder_badges(f.id),
+            ctx.folders_map.get(&fid).map(|f| {
+                let a = folder_agg.get(&f.id);
+                FolderEntry {
+                    id: f.id,
+                    root_id: f.root_id,
+                    parent_id: f.parent_id,
+                    rel_path: f.rel_path.clone(),
+                    name: f.name.clone(),
+                    is_series: f.is_series,
+                    file_count: a.map(|x| x.file_count).unwrap_or(0),
+                    total_size: a.map(|x| x.total_size).unwrap_or(0),
+                    total_duration_sec: a.map(|x| x.total_duration_sec).unwrap_or(0.0),
+                    cover_file_id: a.and_then(|x| x.cover_file_id),
+                    tags: ctx.build_folder_badges(f.id),
+                }
             })
         });
 
@@ -1631,6 +1671,7 @@ impl Database {
             if let Some(chain) = ctx.ancestors.get(&fid) {
                 for &anc in chain.iter().rev() {
                     if let Some(f) = ctx.folders_map.get(&anc) {
+                        let a = folder_agg.get(&f.id);
                         breadcrumbs.push(FolderEntry {
                             id: f.id,
                             root_id: f.root_id,
@@ -1638,7 +1679,10 @@ impl Database {
                             rel_path: f.rel_path.clone(),
                             name: f.name.clone(),
                             is_series: f.is_series,
-                            file_count: 0,
+                            file_count: a.map(|x| x.file_count).unwrap_or(0),
+                            total_size: a.map(|x| x.total_size).unwrap_or(0),
+                            total_duration_sec: a.map(|x| x.total_duration_sec).unwrap_or(0.0),
+                            cover_file_id: a.and_then(|x| x.cover_file_id),
                             tags: ctx.build_folder_badges(f.id),
                         });
                     }
@@ -1654,25 +1698,9 @@ impl Database {
         let mut subfolders = Vec::new();
         if !has_active_filter {
             if let Some(fid) = filter.folder_id {
-                // 统计子文件夹直系/后代文件数
-                let mut dir_counts: HashMap<i64, i64> = HashMap::new();
-                {
-                    let mut cstmt = self
-                        .conn
-                        .prepare("SELECT folder_id FROM files WHERE missing = 0")?;
-                    let crows = cstmt.query_map([], |r| r.get::<_, i64>(0))?;
-                    for crow in crows {
-                        let dfid = crow?;
-                        if let Some(chain) = ctx.ancestors.get(&dfid) {
-                            for &anc in chain {
-                                *dir_counts.entry(anc).or_default() += 1;
-                            }
-                        }
-                    }
-                }
-
                 for f in ctx.folders_map.values() {
                     if f.parent_id == Some(fid) {
+                        let a = folder_agg.get(&f.id);
                         subfolders.push(FolderEntry {
                             id: f.id,
                             root_id: f.root_id,
@@ -1680,18 +1708,24 @@ impl Database {
                             rel_path: f.rel_path.clone(),
                             name: f.name.clone(),
                             is_series: f.is_series,
-                            file_count: *dir_counts.get(&f.id).unwrap_or(&0),
+                            file_count: a.map(|x| x.file_count).unwrap_or(0),
+                            total_size: a.map(|x| x.total_size).unwrap_or(0),
+                            total_duration_sec: a.map(|x| x.total_duration_sec).unwrap_or(0.0),
+                            cover_file_id: a.and_then(|x| x.cover_file_id),
                             tags: ctx.build_folder_badges(f.id),
                         });
                     }
                 }
                 subfolders.sort_by(|a, b| {
-                    let ord = natural_cmp(&a.name, &b.name);
-                    if desc && matches!(sort_key, "name" | "episode") {
-                        ord.reverse()
-                    } else {
-                        ord
-                    }
+                    let ord = match sort_key {
+                        "size" => a.total_size.cmp(&b.total_size),
+                        "duration" => a
+                            .total_duration_sec
+                            .partial_cmp(&b.total_duration_sec)
+                            .unwrap_or(std::cmp::Ordering::Equal),
+                        _ => natural_cmp(&a.name, &b.name),
+                    };
+                    if desc { ord.reverse() } else { ord }
                 });
             }
         }
@@ -1814,6 +1848,14 @@ impl Database {
             untagged_count,
         })
     }
+}
+
+#[derive(Default)]
+struct FolderAgg {
+    file_count: i64,
+    total_size: i64,
+    total_duration_sec: f64,
+    cover_file_id: Option<i64>,
 }
 
 struct FolderRaw {
