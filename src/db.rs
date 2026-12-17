@@ -96,6 +96,8 @@ pub struct RootEntry {
     pub created_at: i64,
     pub file_count: i64,
     pub auto_aspect: bool,
+    #[serde(default)]
+    pub dim_order: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -343,7 +345,9 @@ impl Database {
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 path TEXT NOT NULL UNIQUE,
                 name TEXT NOT NULL,
-                created_at INTEGER NOT NULL
+                created_at INTEGER NOT NULL,
+                auto_aspect INTEGER NOT NULL DEFAULT 0,
+                dim_order TEXT NOT NULL DEFAULT '[]'
             );
 
             CREATE TABLE IF NOT EXISTS folders (
@@ -450,6 +454,19 @@ impl Database {
                 [],
             )?;
         }
+        // Seamless migration for roots.dim_order
+        let has_dim_order: bool = self
+            .conn
+            .prepare("PRAGMA table_info(roots)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .filter_map(|r| r.ok())
+            .any(|col| col == "dim_order");
+        if !has_dim_order {
+            self.conn.execute(
+                "ALTER TABLE roots ADD COLUMN dim_order TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
+        }
         Ok(())
     }
 
@@ -514,9 +531,12 @@ impl Database {
         if let Some(existing) = self
             .conn
             .query_row(
-                "SELECT id, path, name, created_at, auto_aspect FROM roots WHERE path = ?1",
+                "SELECT id, path, name, created_at, auto_aspect, dim_order FROM roots WHERE path = ?1",
                 params![abs_path],
                 |r| {
+                    let dim_json: String = r.get(5)?;
+                    let dim_order: Vec<String> =
+                        serde_json::from_str(&dim_json).unwrap_or_default();
                     Ok(RootEntry {
                         id: r.get(0)?,
                         path: r.get(1)?,
@@ -524,6 +544,7 @@ impl Database {
                         created_at: r.get(3)?,
                         file_count: 0,
                         auto_aspect: r.get::<_, i64>(4)? != 0,
+                        dim_order,
                     })
                 },
             )
@@ -553,6 +574,7 @@ impl Database {
             created_at: ts,
             file_count: 0,
             auto_aspect: false,
+            dim_order: Vec::new(),
         })
     }
 
@@ -567,6 +589,7 @@ impl Database {
         root_id: i64,
         new_name: Option<&str>,
         auto_aspect: Option<bool>,
+        dim_order: Option<&[String]>,
     ) -> Result<RootEntry> {
         if self.get_root(root_id)?.is_none() {
             return Err(anyhow!("Root ID {} not found", root_id));
@@ -591,22 +614,38 @@ impl Database {
                 params![if enabled { 1 } else { 0 }, root_id],
             )?;
         }
+        if let Some(raw_order) = dim_order {
+            let mut cleaned: Vec<String> = Vec::new();
+            for item in raw_order {
+                let t = item.trim();
+                if !t.is_empty() && t != AUTO_ASPECT_DIM && !cleaned.iter().any(|x| x == t) {
+                    cleaned.push(t.to_string());
+                }
+            }
+            let json = serde_json::to_string(&cleaned)?;
+            self.conn.execute(
+                "UPDATE roots SET dim_order = ?1 WHERE id = ?2",
+                params![json, root_id],
+            )?;
+        }
         self.get_root(root_id)?
             .ok_or_else(|| anyhow!("Root ID {} not found", root_id))
     }
 
     pub fn rename_root(&self, root_id: i64, new_name: &str) -> Result<RootEntry> {
-        self.update_root(root_id, Some(new_name), None)
+        self.update_root(root_id, Some(new_name), None, None)
     }
 
     pub fn list_roots(&self) -> Result<Vec<RootEntry>> {
         let mut stmt = self.conn.prepare(
             "SELECT r.id, r.path, r.name, r.created_at,
                     (SELECT COUNT(*) FROM files f WHERE f.root_id = r.id AND f.missing = 0),
-                    r.auto_aspect
+                    r.auto_aspect, r.dim_order
              FROM roots r ORDER BY r.id ASC",
         )?;
         let rows = stmt.query_map([], |r| {
+            let dim_json: String = r.get(6)?;
+            let dim_order: Vec<String> = serde_json::from_str(&dim_json).unwrap_or_default();
             Ok(RootEntry {
                 id: r.get(0)?,
                 path: r.get(1)?,
@@ -614,6 +653,7 @@ impl Database {
                 created_at: r.get(3)?,
                 file_count: r.get(4)?,
                 auto_aspect: r.get::<_, i64>(5)? != 0,
+                dim_order,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -625,10 +665,13 @@ impl Database {
             .query_row(
                 "SELECT r.id, r.path, r.name, r.created_at,
                         (SELECT COUNT(*) FROM files f WHERE f.root_id = r.id AND f.missing = 0),
-                        r.auto_aspect
+                        r.auto_aspect, r.dim_order
                  FROM roots r WHERE r.id = ?1",
                 params![root_id],
                 |r| {
+                    let dim_json: String = r.get(6)?;
+                    let dim_order: Vec<String> =
+                        serde_json::from_str(&dim_json).unwrap_or_default();
                     Ok(RootEntry {
                         id: r.get(0)?,
                         path: r.get(1)?,
@@ -636,6 +679,7 @@ impl Database {
                         created_at: r.get(3)?,
                         file_count: r.get(4)?,
                         auto_aspect: r.get::<_, i64>(5)? != 0,
+                        dim_order,
                     })
                 },
             )
@@ -1447,23 +1491,31 @@ impl Database {
         let mut root_paths: HashMap<i64, String> = HashMap::new();
         let mut root_names: HashMap<i64, String> = HashMap::new();
         let mut root_auto_aspect: HashMap<i64, bool> = HashMap::new();
+        let mut root_dim_order: HashMap<i64, HashMap<String, usize>> = HashMap::new();
         {
             let mut stmt = self
                 .conn
-                .prepare("SELECT id, path, name, auto_aspect FROM roots")?;
+                .prepare("SELECT id, path, name, auto_aspect, dim_order FROM roots")?;
             let rows = stmt.query_map([], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, i64>(3)? != 0,
+                    r.get::<_, String>(4)?,
                 ))
             })?;
             for row in rows {
-                let (id, p, name, auto_aspect) = row?;
+                let (id, p, name, auto_aspect, dim_json) = row?;
                 root_paths.insert(id, p);
                 root_names.insert(id, name);
                 root_auto_aspect.insert(id, auto_aspect);
+                let order_vec: Vec<String> = serde_json::from_str(&dim_json).unwrap_or_default();
+                let mut rank_map = HashMap::with_capacity(order_vec.len());
+                for (idx, dim) in order_vec.into_iter().enumerate() {
+                    rank_map.entry(dim).or_insert(idx);
+                }
+                root_dim_order.insert(id, rank_map);
             }
         }
 
@@ -1615,6 +1667,7 @@ impl Database {
             root_paths,
             root_names,
             root_auto_aspect,
+            root_dim_order,
             folders_map,
             tags_map,
             full_to_tag_id,
@@ -1803,8 +1856,9 @@ impl Database {
         }
 
         out.sort_by(|a, b| {
-            a.dimension
-                .cmp(&b.dimension)
+            ctx.dim_rank(root_id, &a.dimension)
+                .cmp(&ctx.dim_rank(root_id, &b.dimension))
+                .then_with(|| a.dimension.cmp(&b.dimension))
                 .then_with(|| b.file_count.cmp(&a.file_count))
                 .then_with(|| a.name.cmp(&b.name))
         });
@@ -2161,7 +2215,13 @@ impl Database {
                             }
                         }
                     }
-                    combined_tags.sort_by(|a, b| a.full.cmp(&b.full));
+                    let f_root_id = Some(folder.root_id);
+                    combined_tags.sort_by(|a, b| {
+                        ctx.dim_rank(f_root_id, &a.dimension)
+                            .cmp(&ctx.dim_rank(f_root_id, &b.dimension))
+                            .then_with(|| a.dimension.cmp(&b.dimension))
+                            .then_with(|| a.name.cmp(&b.name))
+                    });
                     series_cards.push(SeriesCard {
                         folder_id: folder.id,
                         root_id: folder.root_id,
@@ -2344,8 +2404,9 @@ impl Database {
         }
 
         facets.sort_by(|a, b| {
-            a.dimension
-                .cmp(&b.dimension)
+            ctx.dim_rank(filter.root_id, &a.dimension)
+                .cmp(&ctx.dim_rank(filter.root_id, &b.dimension))
+                .then_with(|| a.dimension.cmp(&b.dimension))
                 .then_with(|| b.file_count.cmp(&a.file_count))
                 .then_with(|| a.name.cmp(&b.name))
         });
@@ -2826,6 +2887,7 @@ struct QueryContext {
     root_paths: HashMap<i64, String>,
     root_names: HashMap<i64, String>,
     root_auto_aspect: HashMap<i64, bool>,
+    root_dim_order: HashMap<i64, HashMap<String, usize>>,
     folders_map: HashMap<i64, FolderRaw>,
     tags_map: HashMap<i64, (String, String, String)>,
     full_to_tag_id: HashMap<String, i64>,
@@ -2836,6 +2898,30 @@ struct QueryContext {
 }
 
 impl QueryContext {
+    /// Dimension sort key: built-in `@aspect` always first `(0, 0)`,
+    /// followed by configured root order `(1, idx)`, then remaining dimensions `(2, 0)`.
+    fn dim_rank(&self, root_id: Option<i64>, dim: &str) -> (u8, usize) {
+        if dim == AUTO_ASPECT_DIM {
+            return (0, 0);
+        }
+        if let Some(rid) = root_id {
+            if let Some(order_map) = self.root_dim_order.get(&rid) {
+                if let Some(&idx) = order_map.get(dim) {
+                    return (1, idx);
+                }
+            }
+        }
+        (2, 0)
+    }
+
+    fn sort_badges(&self, root_id: Option<i64>, badges: &mut [TagBadge]) {
+        badges.sort_by(|a, b| {
+            self.dim_rank(root_id, &a.dimension)
+                .cmp(&self.dim_rank(root_id, &b.dimension))
+                .then_with(|| a.dimension.cmp(&b.dimension))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+    }
     fn has_any_tag(&self, file_id: i64, folder_id: i64) -> bool {
         if let Some(own) = self.file_own_tags.get(&file_id) {
             if !own.is_empty() {
@@ -2912,7 +2998,8 @@ impl QueryContext {
                 }
             }
         }
-        out.sort_by(|a, b| a.full.cmp(&b.full));
+        let root_id = self.folders_map.get(&folder_id).map(|f| f.root_id);
+        self.sort_badges(root_id, &mut out);
         out
     }
 
@@ -2955,11 +3042,8 @@ impl QueryContext {
                 }
             }
         }
-        out.sort_by(|a, b| {
-            a.inherited
-                .cmp(&b.inherited)
-                .then_with(|| a.full.cmp(&b.full))
-        });
+        let root_id = self.folders_map.get(&folder_id).map(|f| f.root_id);
+        self.sort_badges(root_id, &mut out);
         out
     }
 }

@@ -93,11 +93,21 @@ async fn main() -> Result<()> {
             }
         }
 
-        Commands::RootConfig { root, auto_aspect } => {
+        Commands::RootConfig {
+            root,
+            auto_aspect,
+            dim_order,
+        } => {
             let db = Database::open(&paths.db_path)?;
             let root_id = db.resolve_root_spec(&root)?;
-            let updated = if auto_aspect.is_some() {
-                db.update_root(root_id, None, auto_aspect)?
+            let parsed_order: Option<Vec<String>> = dim_order.map(|raw| {
+                raw.split(|c| matches!(c, ',' | '，' | ';' | '；'))
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            });
+            let updated = if auto_aspect.is_some() || parsed_order.is_some() {
+                db.update_root(root_id, None, auto_aspect, parsed_order.as_deref())?
             } else {
                 db.get_root(root_id)?
                     .ok_or_else(|| anyhow!("Root ID {} not found", root_id))?
@@ -105,9 +115,14 @@ async fn main() -> Result<()> {
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&updated)?);
             } else {
+                let order_str = if updated.dim_order.is_empty() {
+                    "(default)".to_string()
+                } else {
+                    updated.dim_order.join(", ")
+                };
                 println!(
-                    "[#{}] {}  auto_aspect={}  ({})",
-                    updated.id, updated.name, updated.auto_aspect, updated.path
+                    "[#{}] {}  auto_aspect={}  dim_order=[{}]  ({})",
+                    updated.id, updated.name, updated.auto_aspect, order_str, updated.path
                 );
             }
         }

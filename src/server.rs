@@ -502,6 +502,7 @@ async fn api_scan_root(State(state): State<AppState>, Json(req): Json<ScanReques
 struct UpdateRootRequest {
     name: Option<String>,
     auto_aspect: Option<bool>,
+    dim_order: Option<Vec<String>>,
 }
 
 async fn api_update_root(
@@ -510,7 +511,12 @@ async fn api_update_root(
     Json(req): Json<UpdateRootRequest>,
 ) -> Response {
     let db = state.db.lock().unwrap();
-    match db.update_root(id, req.name.as_deref(), req.auto_aspect) {
+    match db.update_root(
+        id,
+        req.name.as_deref(),
+        req.auto_aspect,
+        req.dim_order.as_deref(),
+    ) {
         Ok(updated) => Json(updated).into_response(),
         Err(e) => err_response(StatusCode::BAD_REQUEST, e),
     }

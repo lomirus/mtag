@@ -251,49 +251,66 @@
           <div id="settings-roots-list" class="roots-list"></div>
         </div>
 
-        <div id="settings-root-opts-section" class="hidden">
-          <div class="setting-divider" style="margin: 14px 0 12px;"></div>
-          <div class="insp-section-title" id="settings-root-opts-title">Current Directory Options</div>
-          <label class="toggle-inline" style="margin-bottom: 10px;">
-            <input type="checkbox" id="chk-root-auto-aspect" />
-            <span data-i18n="settingsAutoAspect">Automatically derive video aspect ratio tag (Landscape / Portrait / Square)</span>
-          </label>
+        <div id="settings-root-opts-section" class="root-opts-card hidden">
+          <div class="root-opts-header">
+            <span id="settings-root-opts-title">Directory Settings</span>
+            <span id="settings-root-opts-scope" class="root-opts-scope-badge" data-i18n="settingsRootScopeBadge">Per-directory</span>
+          </div>
+          <div class="root-opts-body">
+            <label class="toggle-inline">
+              <input type="checkbox" id="chk-root-auto-aspect" />
+              <span data-i18n="settingsAutoAspect">Automatically derive video aspect ratio tag (Landscape / Portrait / Square)</span>
+            </label>
 
-          <div class="insp-section-title" style="margin-top: 12px;" data-i18n="settingsTagRules">TAG VALIDATION RULES</div>
-          <div id="settings-rules-list" class="rules-list"></div>
-          <div class="rule-add-form">
-            <div class="rule-add-row">
-              <input
-                type="text"
-                id="input-rule-dim"
-                class="text-input"
-                style="height:28px;flex:1;"
-                data-i18n-placeholder="ruleDimPlaceholder"
-                placeholder="Dimension, e.g. quality"
-                autocomplete="off"
-              />
-              <label class="toggle-inline rule-flag">
-                <input type="checkbox" id="chk-rule-required" checked />
-                <span data-i18n="ruleRequired">Required</span>
-              </label>
-              <label class="toggle-inline rule-flag">
-                <input type="checkbox" id="chk-rule-single" />
-                <span data-i18n="ruleSingle">Single</span>
-              </label>
+            <div class="root-opts-subdivider"></div>
+
+            <div class="root-opts-subhead">
+              <span class="insp-section-title" style="margin-bottom:0;" data-i18n="settingsDimOrder">Tag Dimension Order</span>
+              <button type="button" id="btn-reset-dim-order" class="link-btn hidden" data-i18n="settingsDimOrderReset">Reset</button>
             </div>
-            <div class="rule-add-row">
-              <input
-                type="text"
-                id="input-rule-allow"
-                class="text-input"
-                style="height:28px;flex:1;"
-                data-i18n-placeholder="ruleAllowPlaceholder"
-                placeholder="Optional allowed values, comma-separated"
-                autocomplete="off"
-              />
-              <button type="button" id="btn-add-rule" class="btn-ghost" style="height:28px;padding:0 12px;font-size:12px;" data-i18n="addBtn">Add</button>
+            <p class="modal-desc root-opts-hint" data-i18n="settingsDimOrderDesc">
+              Drag or use arrows to reorder dimensions across the sidebar, list, and inspector. Aspect always appears first.
+            </p>
+            <div id="settings-dim-order-list" class="dim-order-list"></div>
+
+            <div class="root-opts-subdivider"></div>
+
+            <div class="insp-section-title" data-i18n="settingsTagRules">Tag Validation Rules</div>
+            <div id="settings-rules-list" class="rules-list"></div>
+            <div class="rule-add-form">
+              <div class="rule-add-row">
+                <input
+                  type="text"
+                  id="input-rule-dim"
+                  class="text-input"
+                  style="height:28px;flex:1;"
+                  data-i18n-placeholder="ruleDimPlaceholder"
+                  placeholder="Dimension, e.g. quality"
+                  autocomplete="off"
+                />
+                <label class="toggle-inline rule-flag">
+                  <input type="checkbox" id="chk-rule-required" checked />
+                  <span data-i18n="ruleRequired">Required</span>
+                </label>
+                <label class="toggle-inline rule-flag">
+                  <input type="checkbox" id="chk-rule-single" />
+                  <span data-i18n="ruleSingle">Single</span>
+                </label>
+              </div>
+              <div class="rule-add-row">
+                <input
+                  type="text"
+                  id="input-rule-allow"
+                  class="text-input"
+                  style="height:28px;flex:1;"
+                  data-i18n-placeholder="ruleAllowPlaceholder"
+                  placeholder="Optional allowed values, comma-separated"
+                  autocomplete="off"
+                />
+                <button type="button" id="btn-add-rule" class="btn-ghost" style="height:28px;padding:0 12px;font-size:12px;" data-i18n="addBtn">Add</button>
+              </div>
+              <div id="settings-rule-msg" class="form-msg"></div>
             </div>
-            <div id="settings-rule-msg" class="form-msg"></div>
           </div>
         </div>
       </div>

@@ -198,13 +198,16 @@ pub enum Commands {
         name: String,
     },
 
-    /// View or update per-root options (e.g. built-in virtual aspect-ratio facet)
+    /// View or update per-root options (auto-aspect facet, tag dimension display order)
     RootConfig {
         /// Target root (numeric ID, current alias, or path)
         root: String,
         /// Enable or disable built-in virtual aspect-ratio facet (`@aspect:landscape|portrait|square`)
         #[arg(long)]
         auto_aspect: Option<bool>,
+        /// Custom tag dimension display order, comma-separated (e.g. `studio,work,character,actor`; pass empty string `""` to reset)
+        #[arg(long)]
+        dim_order: Option<String>,
     },
 
     /// Manage per-root tag validation rules (required, single-value, allowed values)

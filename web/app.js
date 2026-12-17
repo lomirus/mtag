@@ -120,6 +120,7 @@ function rebuildDimToneMap(tags) {
       dims.push(tag.dimension);
     }
   }
+  dims.sort();
   dims.forEach((dim, idx) => {
     map.set(dim, idx % DIM_TONE_COUNT);
   });
@@ -1702,7 +1703,6 @@ function renderSettingsRoots() {
       if (rid !== state.rootId) {
         await switchRoot(rid);
       }
-      closeSettingsModal();
     });
   });
 
@@ -1805,6 +1805,152 @@ function renderSettingsRoots() {
   });
 }
 
+function getOrderedDimensionsForCurrentRoot(currentRoot) {
+  const saved = Array.isArray(currentRoot?.dim_order)
+    ? currentRoot.dim_order.filter((d) => d && d !== "@aspect")
+    : [];
+  const discovered = new Set();
+  for (const tag of state.tags || []) {
+    if (tag.dimension && tag.dimension !== "@aspect") discovered.add(tag.dimension);
+  }
+  for (const rule of state.rootRules || []) {
+    if (rule.dimension && rule.dimension !== "@aspect") discovered.add(rule.dimension);
+  }
+  const ordered = [];
+  const seen = new Set();
+  for (const d of saved) {
+    if (!seen.has(d)) {
+      ordered.push(d);
+      seen.add(d);
+    }
+  }
+  const remaining = [...discovered].filter((d) => !seen.has(d)).sort();
+  return [...ordered, ...remaining];
+}
+
+async function saveCurrentRootDimOrder(newOrder) {
+  if (state.rootId == null) return;
+  const currentRoot = state.roots.find((r) => r.id === state.rootId);
+  if (currentRoot) {
+    currentRoot.dim_order = [...newOrder];
+    renderSettingsDimOrder(currentRoot);
+  }
+  try {
+    await api(`/api/roots/${state.rootId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ dim_order: newOrder }),
+    });
+    await refreshAll();
+  } catch (err) {
+    setStatus(err.message, "error");
+    await refreshMeta();
+  }
+}
+
+function renderSettingsDimOrder(currentRoot) {
+  const listEl = $("settings-dim-order-list");
+  const resetBtn = $("btn-reset-dim-order");
+  if (!listEl) return;
+
+  const hasCustom = Array.isArray(currentRoot.dim_order) && currentRoot.dim_order.length > 0;
+  if (resetBtn) {
+    resetBtn.classList.toggle("hidden", !hasCustom);
+  }
+
+  const dims = getOrderedDimensionsForCurrentRoot(currentRoot);
+  if (!dims.length) {
+    listEl.innerHTML = `<div class="muted" style="font-size:12px;">${escapeHtml(t("settingsNoDims"))}</div>`;
+    return;
+  }
+
+  listEl.innerHTML = dims
+    .map((dim, idx) => {
+      const toneCls = getDimToneClass(dim);
+      return `
+        <div class="dim-order-item" draggable="true" data-dim-item="${escapeHtml(dim)}" data-dim-idx="${idx}">
+          <span class="dim-order-grip" aria-hidden="true">⋮⋮</span>
+          <span class="dim-color-dot ${toneCls}"></span>
+          <span class="dim-order-label" title="${escapeHtml(dim)}">${escapeHtml(dim)}</span>
+          <div class="dim-order-btns">
+            <button type="button" class="dim-move-btn" data-dim-move="-1" data-dim-idx="${idx}" title="${escapeHtml(t("moveUpTitle"))}" ${idx === 0 ? "disabled" : ""}>↑</button>
+            <button type="button" class="dim-move-btn" data-dim-move="1" data-dim-idx="${idx}" title="${escapeHtml(t("moveDownTitle"))}" ${idx === dims.length - 1 ? "disabled" : ""}>↓</button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  listEl.querySelectorAll("[data-dim-move]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const idx = Number(btn.dataset.dimIdx);
+      const delta = Number(btn.dataset.dimMove);
+      const target = idx + delta;
+      if (target < 0 || target >= dims.length) return;
+      const next = [...dims];
+      const [moved] = next.splice(idx, 1);
+      next.splice(target, 0, moved);
+      saveCurrentRootDimOrder(next);
+    });
+  });
+
+  let dragSrcIdx = null;
+  const clearDropMarks = () => {
+    listEl.querySelectorAll(".dim-order-item").forEach((el) => {
+      el.classList.remove("drag-over-before", "drag-over-after");
+    });
+  };
+
+  listEl.querySelectorAll(".dim-order-item").forEach((item) => {
+    item.addEventListener("dragstart", (e) => {
+      dragSrcIdx = Number(item.dataset.dimIdx);
+      item.classList.add("dragging");
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", String(dragSrcIdx));
+      }
+    });
+    item.addEventListener("dragend", () => {
+      dragSrcIdx = null;
+      item.classList.remove("dragging");
+      clearDropMarks();
+    });
+    item.addEventListener("dragover", (e) => {
+      if (dragSrcIdx === null) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      const targetIdx = Number(item.dataset.dimIdx);
+      if (targetIdx === dragSrcIdx) {
+        clearDropMarks();
+        return;
+      }
+      clearDropMarks();
+      const rect = item.getBoundingClientRect();
+      const after = e.clientY > rect.top + rect.height / 2;
+      item.classList.add(after ? "drag-over-after" : "drag-over-before");
+    });
+    item.addEventListener("drop", (e) => {
+      e.preventDefault();
+      if (dragSrcIdx === null) return;
+      const targetIdx = Number(item.dataset.dimIdx);
+      const rect = item.getBoundingClientRect();
+      const after = e.clientY > rect.top + rect.height / 2;
+      clearDropMarks();
+      if (targetIdx === dragSrcIdx) return;
+
+      const next = [...dims];
+      const [moved] = next.splice(dragSrcIdx, 1);
+      let insertAt = targetIdx + (after ? 1 : 0);
+      if (dragSrcIdx < insertAt) insertAt -= 1;
+      insertAt = Math.max(0, Math.min(next.length, insertAt));
+      next.splice(insertAt, 0, moved);
+      if (next.some((d, i) => d !== dims[i])) {
+        saveCurrentRootDimOrder(next);
+      }
+    });
+  });
+}
+
 function renderSettingsRootOptions() {
   const sec = $("settings-root-opts-section");
   if (!sec) return;
@@ -1816,6 +1962,8 @@ function renderSettingsRootOptions() {
   sec.classList.remove("hidden");
   $("settings-root-opts-title").textContent = t("settingsRootOptsTitle", { name: currentRoot.name });
   $("chk-root-auto-aspect").checked = Boolean(currentRoot.auto_aspect);
+
+  renderSettingsDimOrder(currentRoot);
 
   const listEl = $("settings-rules-list");
   if (!state.rootRules.length) {
@@ -2554,6 +2702,10 @@ function initEvents() {
   $("btn-done-settings").addEventListener("click", closeSettingsModal);
   $("modal-settings").addEventListener("click", (e) => {
     if (e.target === $("modal-settings")) closeSettingsModal();
+  });
+
+  $("btn-reset-dim-order").addEventListener("click", () => {
+    saveCurrentRootDimOrder([]);
   });
 
   $("chk-root-auto-aspect").addEventListener("change", async (e) => {
