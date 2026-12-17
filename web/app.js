@@ -740,8 +740,7 @@ function renderInspector() {
       <div class="insp-actions">
         <button type="button" class="btn-primary" id="btn-insp-play">${escapeHtml(t("previewPlay"))}</button>
         <button type="button" class="btn-ghost" id="btn-insp-open">${escapeHtml(t("openSystem"))}</button>
-        <button type="button" class="btn-ghost" id="btn-insp-reveal">${escapeHtml(t("revealFile"))}</button>
-        <button type="button" class="btn-ghost" id="btn-insp-folder">${escapeHtml(t("goToFolder"))}</button>
+        <button type="button" class="btn-ghost" id="btn-insp-folder">${escapeHtml(t("openFileFolder"))}</button>
       </div>
       <div>
         <div class="insp-section-title">${escapeHtml(t("fileProps"))}</div>
@@ -775,15 +774,7 @@ function renderInspector() {
     $("insp-play-trigger").addEventListener("click", () => openPlayerModal(f.id));
     $("btn-insp-play").addEventListener("click", () => openPlayerModal(f.id));
     $("btn-insp-open").addEventListener("click", () => api(`/api/files/${f.id}/open`, { method: "POST" }));
-    $("btn-insp-reveal").addEventListener("click", () => api(`/api/files/${f.id}/reveal`, { method: "POST" }));
-    $("btn-insp-folder").addEventListener("click", () => {
-      state.query = "";
-      $("search-input").value = "";
-      state.tagsAll = [];
-      state.tagsExclude = [];
-      renderTagFacets();
-      enterFolder(f.folder_id);
-    });
+    $("btn-insp-folder").addEventListener("click", () => api(`/api/files/${f.id}/reveal`, { method: "POST" }));
 
     insp.querySelectorAll("[data-rm-file-tag]").forEach((btn) => {
       btn.addEventListener("click", async () => {
