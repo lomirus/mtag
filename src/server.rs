@@ -735,6 +735,11 @@ fn parse_browse_query(raw: &str) -> FileFilter {
                     filter.tags_exclude.push(val);
                 }
             }
+            "has_dim" => {
+                if !val.trim().is_empty() {
+                    filter.has_dims.push(val);
+                }
+            }
             "missing_dim" => {
                 if !val.trim().is_empty() {
                     filter.missing_dims.push(val);

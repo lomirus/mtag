@@ -222,6 +222,8 @@ pub struct FileFilter {
     pub tags_all: Vec<String>,
     pub tags_exclude: Vec<String>,
     #[serde(default)]
+    pub has_dims: Vec<String>,
+    #[serde(default)]
     pub missing_dims: Vec<String>,
     pub untagged_only: bool,
     pub collapse_series: bool,
@@ -1931,22 +1933,63 @@ impl Database {
             .filter_map(|ex| ctx.full_to_tag_id.get(ex).copied())
             .collect();
 
+        // Normalize dimension filters (supports @aspect / aspect / 画幅 / 畫幅 aliases)
+        let normalize_dim = |raw: &str| -> Option<String> {
+            let d = raw.trim();
+            if d.is_empty() {
+                return None;
+            }
+            let dl = d.to_ascii_lowercase();
+            if dl == AUTO_ASPECT_DIM
+                || (auto_aspect_active && matches!(dl.as_str(), "aspect" | "画幅" | "畫幅"))
+            {
+                Some(AUTO_ASPECT_DIM.to_string())
+            } else {
+                Some(d.to_string())
+            }
+        };
+
+        // Dimensions that matched files MUST have at least one tag in (repeatable, AND across dims)
+        let has_dim_names: Vec<String> = {
+            let mut seen = HashSet::new();
+            let mut out = Vec::new();
+            for raw in &filter.has_dims {
+                if let Some(d) = normalize_dim(raw) {
+                    if seen.insert(d.clone()) {
+                        out.push(d);
+                    }
+                }
+            }
+            out
+        };
+        let mut required_dim_tag_sets: Vec<HashSet<i64>> = Vec::with_capacity(has_dim_names.len());
+        if !impossible_required && !has_dim_names.is_empty() {
+            for target_dim in &has_dim_names {
+                let mut ids = HashSet::new();
+                if target_dim == AUTO_ASPECT_DIM {
+                    ids.insert(ASPECT_ID_LANDSCAPE);
+                    ids.insert(ASPECT_ID_PORTRAIT);
+                    ids.insert(ASPECT_ID_SQUARE);
+                } else {
+                    for (&tid, (dim, _, _)) in &ctx.tags_map {
+                        if dim == target_dim {
+                            ids.insert(tid);
+                        }
+                    }
+                }
+                if ids.is_empty() {
+                    impossible_required = true;
+                    break;
+                }
+                required_dim_tag_sets.push(ids);
+            }
+        }
+
         // Dimensions that matched files must NOT have any tag in
         let missing_dim_names: HashSet<String> = filter
             .missing_dims
             .iter()
-            .map(|d| d.trim())
-            .filter(|d| !d.is_empty())
-            .map(|d| {
-                let dl = d.to_ascii_lowercase();
-                if dl == AUTO_ASPECT_DIM
-                    || (auto_aspect_active && matches!(dl.as_str(), "aspect" | "画幅" | "畫幅"))
-                {
-                    AUTO_ASPECT_DIM.to_string()
-                } else {
-                    d.to_string()
-                }
-            })
+            .filter_map(|d| normalize_dim(d))
             .collect();
         let mut excluded_dim_tag_ids: HashSet<i64> = HashSet::new();
         if !missing_dim_names.is_empty() {
@@ -2057,6 +2100,13 @@ impl Database {
 
                 if !required_tag_ids.is_empty()
                     && !required_tag_ids.iter().all(|req| tag_buf.contains(req))
+                {
+                    continue;
+                }
+                if !required_dim_tag_sets.is_empty()
+                    && !required_dim_tag_sets
+                        .iter()
+                        .all(|set| tag_buf.iter().any(|tid| set.contains(tid)))
                 {
                     continue;
                 }
@@ -2359,6 +2409,7 @@ impl Database {
         let has_active_filter = query_lower.is_some()
             || !required_tags.is_empty()
             || !excluded_tags.is_empty()
+            || !has_dim_names.is_empty()
             || !missing_dim_names.is_empty()
             || filter.untagged_only;
 
