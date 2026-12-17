@@ -730,17 +730,17 @@ fn parse_browse_query(raw: &str) -> FileFilter {
                     filter.tags_all.push(val);
                 }
             }
-            "exclude" => {
+            "no_tag" | "exclude" => {
                 if !val.trim().is_empty() {
                     filter.tags_exclude.push(val);
                 }
             }
-            "has_dim" => {
+            "dim" | "has_dim" => {
                 if !val.trim().is_empty() {
                     filter.has_dims.push(val);
                 }
             }
-            "missing_dim" => {
+            "no_dim" | "missing_dim" => {
                 if !val.trim().is_empty() {
                     filter.missing_dims.push(val);
                 }

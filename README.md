@@ -43,8 +43,9 @@ mtag --json tags --root 1
 # List untagged files as JSON for AI workflows
 mtag --json list --root 1 --untagged --limit 20
 
-# Combine arbitrary multi-dimensional tags (order-independent)
-mtag list --tag genre:historical --tag actor:A --exclude orientation:landscape
+# Combine arbitrary multi-dimensional tags and dimension filters (order-independent)
+mtag list --tag genre:historical --tag actor:A --no-tag quality:normal
+mtag list --root 1 --dim actor --no-dim genre --collapse-series
 
 # Tag a file (marked with source=ai)
 mtag tag 12 --add genre:historical --add actor:A --add actor:B --source ai

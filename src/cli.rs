@@ -33,8 +33,8 @@ JSON OUTPUT SCHEMA (`mtag --json list ...`):
 
 EXAMPLES:
   mtag --json list --untagged --limit 20
-  mtag list --tag genre:scifi --tag actor:Alice --exclude status:archived
-  mtag list --root 1 --has-dim actor --missing-dim genre --collapse-series
+  mtag list --tag genre:scifi --tag actor:Alice --no-tag status:archived
+  mtag list --root 1 --dim actor --no-dim genre --collapse-series
   mtag --json list --collapse-series --sort name";
 
 const FOLDERS_AFTER_LONG_HELP: &str = "\
@@ -263,18 +263,18 @@ pub enum Commands {
         /// Filter by filename, path, or tag keyword
         #[arg(short, long)]
         query: Option<String>,
-        /// Required tag in dimension:name format (repeatable, AND logic)
+        /// Include files matching dimension:name (repeatable, AND logic)
         #[arg(short = 't', long = "tag")]
         tags: Vec<String>,
-        /// Excluded tag in dimension:name format (repeatable, NOT logic)
-        #[arg(short = 'x', long = "exclude")]
-        exclude: Vec<String>,
-        /// Only show files having at least one tag in this dimension (repeatable, AND logic)
-        #[arg(long = "has-dim")]
-        has_dims: Vec<String>,
-        /// Only show files missing any tag in this dimension (repeatable, AND logic)
-        #[arg(long = "missing-dim")]
-        missing_dims: Vec<String>,
+        /// Exclude files matching dimension:name (repeatable, NOT logic)
+        #[arg(short = 'T', long = "no-tag")]
+        no_tags: Vec<String>,
+        /// Include files having any tag in this dimension (repeatable, AND logic)
+        #[arg(short = 'd', long = "dim")]
+        dims: Vec<String>,
+        /// Exclude files having any tag in this dimension (repeatable, NOT logic)
+        #[arg(short = 'D', long = "no-dim")]
+        no_dims: Vec<String>,
         /// Only show files without any effective tags (useful for AI pipelines)
         #[arg(long)]
         untagged: bool,
