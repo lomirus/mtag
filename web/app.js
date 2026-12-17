@@ -48,6 +48,8 @@ const state = {
   selectionMemory: new Map(),
   pendingScrollTop: null,
   pendingSelection: null,
+  renderObserver: null,
+  renderGen: 0,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -495,7 +497,7 @@ async function refreshContent() {
   renderTagFacets();
   renderBreadcrumbs();
   renderActiveFiltersBar();
-  renderContentArea();
+  renderContentArea(preserveTop);
   renderInspector();
 
   contentEl.scrollTop = preserveTop;
@@ -902,12 +904,52 @@ function renderActiveFiltersBar() {
   $("btn-clear-all-filters").addEventListener("click", clearAllFilters);
 }
 
-// --- Main content pane ---
+// --- Main content pane (progressive chunked rendering + delegated events) ---
 
-function renderContentArea() {
+const LIST_CHUNK_SIZE = 150;
+const GRID_CHUNK_SIZE = 100;
+
+function stopContentObserver() {
+  if (state.renderObserver) {
+    state.renderObserver.disconnect();
+    state.renderObserver = null;
+  }
+}
+
+function attachLoadMoreSentinel(area, gen, onMore) {
+  const sentinel = document.createElement("div");
+  sentinel.className = "load-more-sentinel";
+  sentinel.style.height = "1px";
+  area.appendChild(sentinel);
+
+  const observer = new IntersectionObserver(
+    (entries) => {
+      if (gen !== state.renderGen) {
+        observer.disconnect();
+        return;
+      }
+      if (entries.some((e) => e.isIntersecting)) {
+        const hasMore = onMore();
+        if (!hasMore) {
+          observer.disconnect();
+          sentinel.remove();
+          if (state.renderObserver === observer) state.renderObserver = null;
+        }
+      }
+    },
+    { root: area, rootMargin: "500px 0px" }
+  );
+  observer.observe(sentinel);
+  state.renderObserver = observer;
+}
+
+function renderContentArea(targetScrollTop = 0) {
   const area = $("content-area");
   const data = state.browseData;
   if (!data) return;
+
+  stopContentObserver();
+  const gen = ++state.renderGen;
 
   if (!state.roots.length) {
     area.innerHTML = `
@@ -937,9 +979,9 @@ function renderContentArea() {
   }
 
   if (state.view === "list") {
-    renderListView(area, data);
+    renderListView(area, data, gen, targetScrollTop);
   } else {
-    renderGridView(area, data);
+    renderGridView(area, data, gen, targetScrollTop);
   }
 }
 
@@ -954,15 +996,14 @@ function renderTagInlineHtml(tags) {
     .join("")}${tags.length > 4 ? `<span class="muted">+${tags.length - 4}</span>` : ""}</div>`;
 }
 
-function renderListView(area, data) {
-  const rows = [];
-
-  for (const d of data.subfolders) {
+function renderListRowHtml(item, showFolderOrigin) {
+  if (item.kind === "folder") {
+    const d = item.v;
     const selected = state.selectedFolderId === d.id;
     const thumb = d.cover_file_id
-      ? `<img class="row-thumb" src="/api/thumbs/${d.cover_file_id}" alt="" loading="lazy" />`
+      ? `<img class="row-thumb" src="/api/thumbs/${d.cover_file_id}" alt="" loading="lazy" decoding="async" />`
       : `<span class="row-icon">📁</span>`;
-    rows.push(`
+    return `
       <tr class="explorer-row ${selected ? "selected" : ""}" data-folder-open="${d.id}">
         <td>
           <div class="name-cell">
@@ -976,15 +1017,15 @@ function renderListView(area, data) {
         <td class="muted">${d.total_size > 0 ? formatSize(d.total_size) : "-"}</td>
         <td>${renderTagInlineHtml(d.tags)}</td>
       </tr>
-    `);
+    `;
   }
-
-  for (const s of data.series_cards) {
+  if (item.kind === "series") {
+    const s = item.v;
     const selected = state.selectedFolderId === s.folder_id;
     const thumb = s.cover_file_id
-      ? `<img class="row-thumb" src="/api/thumbs/${s.cover_file_id}" alt="" loading="lazy" />`
+      ? `<img class="row-thumb" src="/api/thumbs/${s.cover_file_id}" alt="" loading="lazy" decoding="async" />`
       : `<span class="row-icon">🎞</span>`;
-    rows.push(`
+    return `
       <tr class="explorer-row ${selected ? "selected" : ""}" data-folder-open="${s.folder_id}">
         <td>
           <div class="name-cell">
@@ -998,41 +1039,56 @@ function renderListView(area, data) {
         <td class="muted">${formatSize(s.total_size)}</td>
         <td>${renderTagInlineHtml(s.tags)}</td>
       </tr>
-    `);
+    `;
   }
+  const f = item.v;
+  const selected = state.selectedFileId === f.id;
+  const canThumb = f.has_thumb || f.media_type === "video" || f.media_type === "image";
+  const icon = canThumb
+    ? `<img class="row-thumb" src="/api/thumbs/${f.id}" alt="" loading="lazy" decoding="async" />`
+    : `<span class="row-icon">${f.media_type === "audio" ? "♪" : "▶"}</span>`;
+  const dim =
+    f.width && f.height
+      ? `${f.width}×${f.height}`
+      : f.ext
+        ? f.ext.toUpperCase()
+        : "-";
+  const originHtml =
+    showFolderOrigin && f.folder_name
+      ? `<span class="file-folder-pill" title="${escapeHtml(f.rel_path)}">${escapeHtml(f.folder_name)}</span>`
+      : "";
+  return `
+    <tr class="explorer-row ${selected ? "selected" : ""}" data-file-id="${f.id}">
+      <td>
+        <div class="name-cell">
+          ${icon}
+          <span class="truncate" title="${escapeHtml(f.rel_path)}">${escapeHtml(f.filename)}</span>
+          ${originHtml}
+        </div>
+      </td>
+      <td class="muted">${escapeHtml(dim)}</td>
+      <td class="muted">${formatDuration(f.duration_sec)}</td>
+      <td class="muted">${formatSize(f.size)}</td>
+      <td>${renderTagInlineHtml(f.tags)}</td>
+    </tr>
+  `;
+}
 
+function renderListView(area, data, gen, targetScrollTop) {
   const showFolderOrigin = state.folderId == null || hasActiveFilters();
+  const items = [];
+  let selectedIdx = -1;
+  for (const d of data.subfolders) {
+    if (state.selectedFolderId === d.id) selectedIdx = items.length;
+    items.push({ kind: "folder", v: d });
+  }
+  for (const s of data.series_cards) {
+    if (state.selectedFolderId === s.folder_id) selectedIdx = items.length;
+    items.push({ kind: "series", v: s });
+  }
   for (const f of data.files) {
-    const selected = state.selectedFileId === f.id;
-    const canThumb = f.has_thumb || f.media_type === "video" || f.media_type === "image";
-    const icon = canThumb
-      ? `<img class="row-thumb" src="/api/thumbs/${f.id}" alt="" loading="lazy" />`
-      : `<span class="row-icon">${f.media_type === "audio" ? "♪" : "▶"}</span>`;
-    const dim =
-      f.width && f.height
-        ? `${f.width}×${f.height}`
-        : f.ext
-          ? f.ext.toUpperCase()
-          : "-";
-    const originHtml =
-      showFolderOrigin && f.folder_name
-        ? `<span class="file-folder-pill" title="${escapeHtml(f.rel_path)}">${escapeHtml(f.folder_name)}</span>`
-        : "";
-    rows.push(`
-      <tr class="explorer-row ${selected ? "selected" : ""}" data-file-id="${f.id}">
-        <td>
-          <div class="name-cell">
-            ${icon}
-            <span class="truncate" title="${escapeHtml(f.rel_path)}">${escapeHtml(f.filename)}</span>
-            ${originHtml}
-          </div>
-        </td>
-        <td class="muted">${escapeHtml(dim)}</td>
-        <td class="muted">${formatDuration(f.duration_sec)}</td>
-        <td class="muted">${formatSize(f.size)}</td>
-        <td>${renderTagInlineHtml(f.tags)}</td>
-      </tr>
-    `);
+    if (state.selectedFileId === f.id) selectedIdx = items.length;
+    items.push({ kind: "file", v: f });
   }
 
   const sortArrow = (col) => {
@@ -1045,6 +1101,16 @@ function renderListView(area, data) {
     return `sortable${active ? " sorted" : ""}`;
   };
 
+  // Render enough rows upfront to cover viewport, restored scroll position, and restored selection
+  const scrollNeed = targetScrollTop > 0 ? Math.ceil(targetScrollTop / 36) + 60 : 0;
+  const selNeed = selectedIdx >= 0 ? selectedIdx + 40 : 0;
+  let rendered = Math.min(items.length, Math.max(LIST_CHUNK_SIZE, scrollNeed, selNeed));
+
+  const initialHtml = [];
+  for (let i = 0; i < rendered; i++) {
+    initialHtml.push(renderListRowHtml(items[i], showFolderOrigin));
+  }
+
   area.innerHTML = `
     <table class="explorer-table">
       <thead>
@@ -1056,12 +1122,199 @@ function renderListView(area, data) {
           <th style="width:29%">${escapeHtml(t("colTags"))}</th>
         </tr>
       </thead>
-      <tbody>${rows.join("")}</tbody>
+      <tbody id="explorer-tbody">${initialHtml.join("")}</tbody>
     </table>
   `;
 
-  area.querySelectorAll("th[data-sort-col]").forEach((th) => {
-    th.addEventListener("click", () => {
+  if (rendered < items.length) {
+    const tbody = $("explorer-tbody");
+    attachLoadMoreSentinel(area, gen, () => {
+      if (!tbody || rendered >= items.length) return false;
+      const nextEnd = Math.min(items.length, rendered + LIST_CHUNK_SIZE);
+      const chunk = [];
+      for (let i = rendered; i < nextEnd; i++) {
+        chunk.push(renderListRowHtml(items[i], showFolderOrigin));
+      }
+      tbody.insertAdjacentHTML("beforeend", chunk.join(""));
+      rendered = nextEnd;
+      return rendered < items.length;
+    });
+  }
+}
+
+function renderGridFolderCardHtml(item) {
+  if (item.kind === "folder") {
+    const d = item.v;
+    const selected = state.selectedFolderId === d.id;
+    const thumb = d.cover_file_id
+      ? `<img src="/api/thumbs/${d.cover_file_id}" alt="" loading="lazy" decoding="async" />`
+      : `<span class="thumb-placeholder">📁</span>`;
+    return `
+      <div class="grid-card ${selected ? "selected" : ""}" data-folder-open="${d.id}">
+        <div class="grid-thumb-wrap">
+          ${thumb}
+          <span class="thumb-corner">${escapeHtml(t("itemsUnit", { count: d.file_count }))}</span>
+        </div>
+        <div class="grid-card-body">
+          <div class="grid-card-title" title="${escapeHtml(d.name)}">${escapeHtml(d.name)}</div>
+          <div class="grid-card-meta">
+            <span>${escapeHtml(d.is_series ? t("gridSeriesFolderSubtitle") : t("gridFolderSubtitle"))}</span>
+            <span>${d.total_size > 0 ? formatSize(d.total_size) : ""}</span>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+  const s = item.v;
+  const selected = state.selectedFolderId === s.folder_id;
+  const thumb = s.cover_file_id
+    ? `<img src="/api/thumbs/${s.cover_file_id}" alt="" loading="lazy" decoding="async" />`
+    : `<span class="thumb-placeholder">🎞</span>`;
+  return `
+    <div class="grid-card ${selected ? "selected" : ""}" data-folder-open="${s.folder_id}">
+      <div class="grid-thumb-wrap">
+        ${thumb}
+        <span class="thumb-corner">${escapeHtml(t("itemsUnit", { count: s.episode_count }))}</span>
+      </div>
+      <div class="grid-card-body">
+        <div class="grid-card-title" title="${escapeHtml(s.name)}">${escapeHtml(s.name)}</div>
+        <div class="grid-card-meta">
+          <span>${escapeHtml(t("gridSeriesSubtitle"))}</span>
+          <span>${formatSize(s.total_size)}</span>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderGridFileCardHtml(f) {
+  const selected = state.selectedFileId === f.id;
+  const canThumb = f.has_thumb || f.media_type === "video" || f.media_type === "image";
+  const thumb = canThumb
+    ? `<img src="/api/thumbs/${f.id}" alt="" loading="lazy" decoding="async" />`
+    : `<span class="thumb-placeholder">${f.media_type === "audio" ? "♪" : "▶"}</span>`;
+  const corner = f.duration_sec
+    ? formatDuration(f.duration_sec)
+    : f.ext
+      ? f.ext.toUpperCase()
+      : "";
+  return `
+    <div class="grid-card ${selected ? "selected" : ""}" data-file-id="${f.id}">
+      <div class="grid-thumb-wrap">
+        ${thumb}
+        ${corner ? `<span class="thumb-corner">${escapeHtml(corner)}</span>` : ""}
+      </div>
+      <div class="grid-card-body">
+        <div class="grid-card-title" title="${escapeHtml(f.filename)}">${escapeHtml(f.filename)}</div>
+        <div class="grid-card-meta">
+          <span>${f.width && f.height ? `${f.width}×${f.height}` : f.ext ? f.ext.toUpperCase() : "-"}</span>
+          <span>${formatSize(f.size)}</span>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderGridView(area, data, gen, targetScrollTop) {
+  const folderItems = [];
+  let selectedFolderIdx = -1;
+  for (const d of data.subfolders) {
+    if (state.selectedFolderId === d.id) selectedFolderIdx = folderItems.length;
+    folderItems.push({ kind: "folder", v: d });
+  }
+  for (const s of data.series_cards) {
+    if (state.selectedFolderId === s.folder_id) selectedFolderIdx = folderItems.length;
+    folderItems.push({ kind: "series", v: s });
+  }
+  const files = data.files;
+  let selectedFileIdx = -1;
+  if (state.selectedFileId != null) {
+    selectedFileIdx = files.findIndex((f) => f.id === state.selectedFileId);
+  }
+
+  const approxCols = Math.max(2, Math.floor((area.clientWidth || 800) / 190));
+  const scrollNeed = targetScrollTop > 0 ? (Math.ceil(targetScrollTop / 180) + 6) * approxCols : 0;
+  const totalItems = folderItems.length + files.length;
+  const selNeed =
+    selectedFileIdx >= 0
+      ? folderItems.length + selectedFileIdx + approxCols * 4
+      : selectedFolderIdx >= 0
+        ? selectedFolderIdx + approxCols * 4
+        : 0;
+  let rendered = Math.min(totalItems, Math.max(GRID_CHUNK_SIZE, scrollNeed, selNeed));
+
+  const sections = [];
+  let foldersRendered = Math.min(folderItems.length, rendered);
+  let filesRendered = Math.max(0, rendered - folderItems.length);
+
+  if (folderItems.length) {
+    const cards = [];
+    for (let i = 0; i < foldersRendered; i++) {
+      cards.push(renderGridFolderCardHtml(folderItems[i]));
+    }
+    sections.push(
+      `<div class="grid-section-title">${escapeHtml(t("gridFoldersSection"))}</div><div class="media-grid" id="grid-folders-wrap">${cards.join("")}</div>`
+    );
+  }
+
+  if (files.length && filesRendered > 0) {
+    const cards = [];
+    for (let i = 0; i < filesRendered; i++) {
+      cards.push(renderGridFileCardHtml(files[i]));
+    }
+    sections.push(
+      `<div class="grid-section-title">${escapeHtml(t("gridFilesSection"))}</div><div class="media-grid" id="grid-files-wrap">${cards.join("")}</div>`
+    );
+  }
+
+  area.innerHTML = sections.join("");
+
+  if (rendered < totalItems) {
+    attachLoadMoreSentinel(area, gen, () => {
+      if (rendered >= totalItems) return false;
+      const target = Math.min(totalItems, rendered + GRID_CHUNK_SIZE);
+      if (foldersRendered < folderItems.length) {
+        const nextFolders = Math.min(folderItems.length, target);
+        const fWrap = $("grid-folders-wrap");
+        if (fWrap) {
+          const chunk = [];
+          for (let i = foldersRendered; i < nextFolders; i++) {
+            chunk.push(renderGridFolderCardHtml(folderItems[i]));
+          }
+          fWrap.insertAdjacentHTML("beforeend", chunk.join(""));
+        }
+        foldersRendered = nextFolders;
+      }
+      const wantFiles = Math.max(0, target - folderItems.length);
+      if (wantFiles > filesRendered && files.length) {
+        let wrap = $("grid-files-wrap");
+        if (!wrap) {
+          const sentinel = area.querySelector(".load-more-sentinel");
+          const html = `<div class="grid-section-title">${escapeHtml(t("gridFilesSection"))}</div><div class="media-grid" id="grid-files-wrap"></div>`;
+          if (sentinel) sentinel.insertAdjacentHTML("beforebegin", html);
+          else area.insertAdjacentHTML("beforeend", html);
+          wrap = $("grid-files-wrap");
+        }
+        if (wrap) {
+          const chunk = [];
+          for (let i = filesRendered; i < wantFiles; i++) {
+            chunk.push(renderGridFileCardHtml(files[i]));
+          }
+          wrap.insertAdjacentHTML("beforeend", chunk.join(""));
+        }
+        filesRendered = wantFiles;
+      }
+      rendered = foldersRendered + filesRendered;
+      return rendered < totalItems;
+    });
+  }
+}
+
+function initContentDelegation() {
+  const area = $("content-area");
+  area.addEventListener("click", (e) => {
+    const th = e.target.closest("th[data-sort-col]");
+    if (th) {
       const col = th.dataset.sortCol;
       const isSame = state.sortBy === col || (col === "episode" && state.sortBy === "name");
       if (isSame) {
@@ -1072,120 +1325,34 @@ function renderListView(area, data) {
       }
       syncUrl({ replace: true });
       refreshContent();
-    });
+      return;
+    }
+    const folderEl = e.target.closest("[data-folder-open]");
+    if (folderEl) {
+      selectFolder(Number(folderEl.dataset.folderOpen));
+      return;
+    }
+    const fileEl = e.target.closest("[data-file-id]");
+    if (fileEl) {
+      selectFile(Number(fileEl.dataset.fileId));
+    }
   });
 
-  bindItemEvents(area);
-}
-
-function renderGridView(area, data) {
-  const sections = [];
-
-  if (data.subfolders.length || data.series_cards.length) {
-    const cards = [];
-    for (const d of data.subfolders) {
-      const selected = state.selectedFolderId === d.id;
-      const thumb = d.cover_file_id
-        ? `<img src="/api/thumbs/${d.cover_file_id}" alt="" loading="lazy" />`
-        : `<span class="thumb-placeholder">📁</span>`;
-      cards.push(`
-        <div class="grid-card ${selected ? "selected" : ""}" data-folder-open="${d.id}">
-          <div class="grid-thumb-wrap">
-            ${thumb}
-            <span class="thumb-corner">${escapeHtml(t("itemsUnit", { count: d.file_count }))}</span>
-          </div>
-          <div class="grid-card-body">
-            <div class="grid-card-title" title="${escapeHtml(d.name)}">${escapeHtml(d.name)}</div>
-            <div class="grid-card-meta">
-              <span>${escapeHtml(d.is_series ? t("gridSeriesFolderSubtitle") : t("gridFolderSubtitle"))}</span>
-              <span>${d.total_size > 0 ? formatSize(d.total_size) : ""}</span>
-            </div>
-          </div>
-        </div>
-      `);
+  area.addEventListener("dblclick", (e) => {
+    const folderEl = e.target.closest("[data-folder-open]");
+    if (folderEl) {
+      enterFolder(Number(folderEl.dataset.folderOpen));
+      return;
     }
-    for (const s of data.series_cards) {
-      const selected = state.selectedFolderId === s.folder_id;
-      const thumb = s.cover_file_id
-        ? `<img src="/api/thumbs/${s.cover_file_id}" alt="" loading="lazy" />`
-        : `<span class="thumb-placeholder">🎞</span>`;
-      cards.push(`
-        <div class="grid-card ${selected ? "selected" : ""}" data-folder-open="${s.folder_id}">
-          <div class="grid-thumb-wrap">
-            ${thumb}
-            <span class="thumb-corner">${escapeHtml(t("itemsUnit", { count: s.episode_count }))}</span>
-          </div>
-          <div class="grid-card-body">
-            <div class="grid-card-title" title="${escapeHtml(s.name)}">${escapeHtml(s.name)}</div>
-            <div class="grid-card-meta">
-              <span>${escapeHtml(t("gridSeriesSubtitle"))}</span>
-              <span>${formatSize(s.total_size)}</span>
-            </div>
-          </div>
-        </div>
-      `);
-    }
-    sections.push(`<div class="grid-section-title">${escapeHtml(t("gridFoldersSection"))}</div><div class="media-grid">${cards.join("")}</div>`);
-  }
-
-  if (data.files.length) {
-    const cards = data.files.map((f) => {
-      const selected = state.selectedFileId === f.id;
-      const canThumb = f.has_thumb || f.media_type === "video" || f.media_type === "image";
-      const thumb = canThumb
-        ? `<img src="/api/thumbs/${f.id}" alt="" loading="lazy" />`
-        : `<span class="thumb-placeholder">${f.media_type === "audio" ? "♪" : "▶"}</span>`;
-      const corner = f.duration_sec
-        ? formatDuration(f.duration_sec)
-        : f.ext
-          ? f.ext.toUpperCase()
-          : "";
-      return `
-        <div class="grid-card ${selected ? "selected" : ""}" data-file-id="${f.id}">
-          <div class="grid-thumb-wrap">
-            ${thumb}
-            ${corner ? `<span class="thumb-corner">${escapeHtml(corner)}</span>` : ""}
-          </div>
-          <div class="grid-card-body">
-            <div class="grid-card-title" title="${escapeHtml(f.filename)}">${escapeHtml(f.filename)}</div>
-            <div class="grid-card-meta">
-              <span>${f.width && f.height ? `${f.width}×${f.height}` : f.ext ? f.ext.toUpperCase() : "-"}</span>
-              <span>${formatSize(f.size)}</span>
-            </div>
-          </div>
-        </div>
-      `;
-    });
-    sections.push(`<div class="grid-section-title">${escapeHtml(t("gridFilesSection"))}</div><div class="media-grid">${cards.join("")}</div>`);
-  }
-
-  area.innerHTML = sections.join("");
-  bindItemEvents(area);
-}
-
-function bindItemEvents(area) {
-  area.querySelectorAll("[data-folder-open]").forEach((el) => {
-    const fid = Number(el.dataset.folderOpen);
-    el.addEventListener("click", () => {
-      selectFolder(fid);
-    });
-    el.addEventListener("dblclick", () => {
-      enterFolder(fid);
-    });
-  });
-
-  area.querySelectorAll("[data-file-id]").forEach((el) => {
-    const fid = Number(el.dataset.fileId);
-    el.addEventListener("click", () => {
-      selectFile(fid);
-    });
-    el.addEventListener("dblclick", () => {
+    const fileEl = e.target.closest("[data-file-id]");
+    if (fileEl) {
+      const fid = Number(fileEl.dataset.fileId);
       if (state.doubleClickAction === "system") {
         api(`/api/files/${fid}/open`, { method: "POST" });
       } else {
         openPlayerModal(fid);
       }
-    });
+    }
   });
 }
 
@@ -1822,12 +1989,10 @@ function selectFile(fileId) {
   state.selectedFolderId = null;
   state.selectedFileId = fileId;
   state.selectedFile = state.browseData?.files.find((f) => f.id === fileId) || null;
-  document.querySelectorAll("[data-folder-open]").forEach((el) => {
-    el.classList.remove("selected");
-  });
-  document.querySelectorAll("[data-file-id]").forEach((el) => {
-    el.classList.toggle("selected", Number(el.dataset.fileId) === fileId);
-  });
+  const area = $("content-area");
+  area.querySelectorAll(".selected").forEach((el) => el.classList.remove("selected"));
+  const target = area.querySelector(`[data-file-id="${fileId}"]`);
+  if (target) target.classList.add("selected");
   renderInspector();
 }
 
@@ -1835,12 +2000,10 @@ function selectFolder(folderId) {
   state.selectedFileId = null;
   state.selectedFile = null;
   state.selectedFolderId = folderId;
-  document.querySelectorAll("[data-file-id]").forEach((el) => {
-    el.classList.remove("selected");
-  });
-  document.querySelectorAll("[data-folder-open]").forEach((el) => {
-    el.classList.toggle("selected", Number(el.dataset.folderOpen) === folderId);
-  });
+  const area = $("content-area");
+  area.querySelectorAll(".selected").forEach((el) => el.classList.remove("selected"));
+  const target = area.querySelector(`[data-folder-open="${folderId}"]`);
+  if (target) target.classList.add("selected");
   renderInspector();
 }
 
@@ -2497,6 +2660,7 @@ loadViewPrefs();
 applyStateFromUrl();
 history.replaceState({ navKey: state.navKey }, "", window.location.pathname + window.location.search);
 initPaneResizers();
+initContentDelegation();
 initEvents();
 loadSettings()
   .then(() => refreshAll())

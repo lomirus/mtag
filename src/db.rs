@@ -420,7 +420,8 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_folders_parent ON folders(parent_id);
             CREATE INDEX IF NOT EXISTS idx_files_folder ON files(folder_id);
             CREATE INDEX IF NOT EXISTS idx_files_md5 ON files(md5);
-            CREATE INDEX IF NOT EXISTS idx_files_missing ON files(missing);",
+            CREATE INDEX IF NOT EXISTS idx_files_missing ON files(missing);
+            CREATE INDEX IF NOT EXISTS idx_files_root_missing ON files(root_id, missing);",
         )?;
         // Seamless migration for existing databases created before series_override existed
         let has_override: bool = self
@@ -1441,8 +1442,8 @@ impl Database {
         Ok(row.map(|(root, rel)| join_root_rel(&root, &rel)))
     }
 
-    /// Load in-memory query indices: roots, folders, ancestor chains, and tag mappings
-    fn load_context(&self) -> Result<QueryContext> {
+    /// Load in-memory query indices scoped optionally to a single root_id
+    fn load_context(&self, root_id: Option<i64>) -> Result<QueryContext> {
         let mut root_paths: HashMap<i64, String> = HashMap::new();
         let mut root_names: HashMap<i64, String> = HashMap::new();
         let mut root_auto_aspect: HashMap<i64, bool> = HashMap::new();
@@ -1468,10 +1469,7 @@ impl Database {
 
         let mut folders_map: HashMap<i64, FolderRaw> = HashMap::new();
         {
-            let mut stmt = self.conn.prepare(
-                "SELECT id, root_id, parent_id, rel_path, name, is_series FROM folders",
-            )?;
-            let rows = stmt.query_map([], |r| {
+            let map_folder = |r: &rusqlite::Row<'_>| -> rusqlite::Result<FolderRaw> {
                 Ok(FolderRaw {
                     id: r.get(0)?,
                     root_id: r.get(1)?,
@@ -1480,14 +1478,28 @@ impl Database {
                     name: r.get(4)?,
                     is_series: r.get::<_, i64>(5)? != 0,
                 })
-            })?;
-            for row in rows {
-                let f = row?;
-                folders_map.insert(f.id, f);
+            };
+            if let Some(rid) = root_id {
+                let mut stmt = self.conn.prepare(
+                    "SELECT id, root_id, parent_id, rel_path, name, is_series FROM folders WHERE root_id = ?1",
+                )?;
+                for row in stmt.query_map(params![rid], map_folder)? {
+                    let f = row?;
+                    folders_map.insert(f.id, f);
+                }
+            } else {
+                let mut stmt = self.conn.prepare(
+                    "SELECT id, root_id, parent_id, rel_path, name, is_series FROM folders",
+                )?;
+                for row in stmt.query_map([], map_folder)? {
+                    let f = row?;
+                    folders_map.insert(f.id, f);
+                }
             }
         }
 
-        let mut tags_map: HashMap<i64, (String, String)> = HashMap::new();
+        let mut tags_map: HashMap<i64, (String, String, String)> = HashMap::new();
+        let mut full_to_tag_id: HashMap<String, i64> = HashMap::new();
         {
             let mut stmt = self.conn.prepare("SELECT id, dimension, name FROM tags")?;
             let rows = stmt.query_map([], |r| {
@@ -1499,61 +1511,104 @@ impl Database {
             })?;
             for row in rows {
                 let (id, d, n) = row?;
-                tags_map.insert(id, (d, n));
+                let full = format_tag_full(&d, &n);
+                full_to_tag_id.insert(full.clone(), id);
+                tags_map.insert(id, (d, n, full));
             }
         }
+        full_to_tag_id.insert(
+            format_tag_full(AUTO_ASPECT_DIM, "landscape"),
+            ASPECT_ID_LANDSCAPE,
+        );
+        full_to_tag_id.insert(
+            format_tag_full(AUTO_ASPECT_DIM, "portrait"),
+            ASPECT_ID_PORTRAIT,
+        );
+        full_to_tag_id.insert(
+            format_tag_full(AUTO_ASPECT_DIM, "square"),
+            ASPECT_ID_SQUARE,
+        );
 
         let mut folder_own_tags: HashMap<i64, Vec<(i64, String)>> = HashMap::new();
         {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT folder_id, tag_id, source FROM folder_tags")?;
-            let rows = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })?;
-            for row in rows {
-                let (fid, tid, src) = row?;
-                folder_own_tags.entry(fid).or_default().push((tid, src));
+            let map_ft = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(i64, i64, String)> {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            };
+            if let Some(rid) = root_id {
+                let mut stmt = self.conn.prepare(
+                    "SELECT ft.folder_id, ft.tag_id, ft.source
+                     FROM folder_tags ft
+                     JOIN folders d ON d.id = ft.folder_id
+                     WHERE d.root_id = ?1",
+                )?;
+                for row in stmt.query_map(params![rid], map_ft)? {
+                    let (fid, tid, src) = row?;
+                    folder_own_tags.entry(fid).or_default().push((tid, src));
+                }
+            } else {
+                let mut stmt = self
+                    .conn
+                    .prepare("SELECT folder_id, tag_id, source FROM folder_tags")?;
+                for row in stmt.query_map([], map_ft)? {
+                    let (fid, tid, src) = row?;
+                    folder_own_tags.entry(fid).or_default().push((tid, src));
+                }
             }
         }
 
         let mut file_own_tags: HashMap<i64, Vec<(i64, String)>> = HashMap::new();
         {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT file_id, tag_id, source FROM file_tags")?;
-            let rows = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })?;
-            for row in rows {
-                let (fid, tid, src) = row?;
-                file_own_tags.entry(fid).or_default().push((tid, src));
+            let map_ft = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(i64, i64, String)> {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            };
+            if let Some(rid) = root_id {
+                let mut stmt = self.conn.prepare(
+                    "SELECT ft.file_id, ft.tag_id, ft.source
+                     FROM file_tags ft
+                     JOIN files f ON f.id = ft.file_id
+                     WHERE f.root_id = ?1 AND f.missing = 0",
+                )?;
+                for row in stmt.query_map(params![rid], map_ft)? {
+                    let (fid, tid, src) = row?;
+                    file_own_tags.entry(fid).or_default().push((tid, src));
+                }
+            } else {
+                let mut stmt = self
+                    .conn
+                    .prepare("SELECT file_id, tag_id, source FROM file_tags")?;
+                for row in stmt.query_map([], map_ft)? {
+                    let (fid, tid, src) = row?;
+                    file_own_tags.entry(fid).or_default().push((tid, src));
+                }
             }
         }
 
-        // 计算每个文件夹的祖先链（包含自身）
-        let mut ancestors: HashMap<i64, Vec<i64>> = HashMap::new();
+        // Precompute ancestor chains (including self) & nearest series folder per folder
+        let mut ancestors: HashMap<i64, Vec<i64>> = HashMap::with_capacity(folders_map.len());
+        let mut nearest_series: HashMap<i64, Option<i64>> =
+            HashMap::with_capacity(folders_map.len());
         for &fid in folders_map.keys() {
             let mut chain = Vec::new();
+            let mut series_hit = None;
             let mut cur = Some(fid);
             let mut guard = 0;
             while let Some(c) = cur {
                 chain.push(c);
-                cur = folders_map.get(&c).and_then(|f| f.parent_id);
+                if let Some(f) = folders_map.get(&c) {
+                    if series_hit.is_none() && f.is_series {
+                        series_hit = Some(c);
+                    }
+                    cur = f.parent_id;
+                } else {
+                    break;
+                }
                 guard += 1;
                 if guard > 128 {
                     break;
                 }
             }
             ancestors.insert(fid, chain);
+            nearest_series.insert(fid, series_hit);
         }
 
         Ok(QueryContext {
@@ -1562,15 +1617,17 @@ impl Database {
             root_auto_aspect,
             folders_map,
             tags_map,
+            full_to_tag_id,
             folder_own_tags,
             file_own_tags,
             ancestors,
+            nearest_series,
         })
     }
 
     pub fn list_folder_tree(&self, root_id: Option<i64>) -> Result<Vec<FolderEntry>> {
-        let ctx = self.load_context()?;
-        let agg = self.compute_folder_aggregates(&ctx)?;
+        let ctx = self.load_context(root_id)?;
+        let agg = self.compute_folder_aggregates(&ctx, root_id)?;
 
         let mut list: Vec<FolderEntry> = ctx
             .folders_map
@@ -1601,24 +1658,38 @@ impl Database {
         Ok(list)
     }
 
-    fn compute_folder_aggregates(&self, ctx: &QueryContext) -> Result<HashMap<i64, FolderAgg>> {
+    fn compute_folder_aggregates(
+        &self,
+        ctx: &QueryContext,
+        root_id: Option<i64>,
+    ) -> Result<HashMap<i64, FolderAgg>> {
         let mut agg: HashMap<i64, FolderAgg> = HashMap::new();
-        let mut stmt = self.conn.prepare(
-            "SELECT id, folder_id, media_type, size, duration_sec, filename
-             FROM files WHERE missing = 0",
-        )?;
-        let mut all_files: Vec<(i64, i64, String, i64, Option<f64>, String)> = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(i64, i64, String, i64, Option<f64>, String)> {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        };
+        let mut all_files: Vec<(i64, i64, String, i64, Option<f64>, String)> =
+            if let Some(rid) = root_id {
+                let mut stmt = self.conn.prepare(
+                    "SELECT id, folder_id, media_type, size, duration_sec, filename
+                     FROM files WHERE missing = 0 AND root_id = ?1",
+                )?;
+                stmt.query_map(params![rid], map_row)?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+            } else {
+                let mut stmt = self.conn.prepare(
+                    "SELECT id, folder_id, media_type, size, duration_sec, filename
+                     FROM files WHERE missing = 0",
+                )?;
+                stmt.query_map([], map_row)?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+            };
         // Natural order so episode 1 is preferred as folder cover thumbnail
         all_files.sort_by(|a, b| natural_cmp(&a.5, &b.5));
 
@@ -1640,41 +1711,54 @@ impl Database {
     }
 
     pub fn list_tags_with_counts(&self, root_id: Option<i64>) -> Result<Vec<TagSummary>> {
-        let ctx = self.load_context()?;
+        let ctx = self.load_context(root_id)?;
         let mut counts: HashMap<i64, usize> = HashMap::new();
         let mut used_in_root: HashSet<i64> = HashSet::new();
+        let mut tag_buf: HashSet<i64> = HashSet::with_capacity(16);
 
-        {
+        let mut process_row = |file_id: i64,
+                               f_root_id: i64,
+                               folder_id: i64,
+                               width: Option<i64>,
+                               height: Option<i64>| {
+            ctx.collect_effective_tag_ids(file_id, folder_id, &mut tag_buf);
+            for &tid in &tag_buf {
+                *counts.entry(tid).or_default() += 1;
+                used_in_root.insert(tid);
+            }
+            if ctx.root_auto_aspect.get(&f_root_id).copied().unwrap_or(false) {
+                if let Some((aid, _)) = derive_aspect(width, height) {
+                    *counts.entry(aid).or_default() += 1;
+                    used_in_root.insert(aid);
+                }
+            }
+        };
+
+        let map_row = |r: &rusqlite::Row<'_>| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+                r.get::<_, Option<i64>>(4)?,
+            ))
+        };
+
+        if let Some(rid) = root_id {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, root_id, folder_id, width, height FROM files WHERE missing = 0 AND root_id = ?1",
+            )?;
+            for row in stmt.query_map(params![rid], map_row)? {
+                let (file_id, f_root_id, folder_id, width, height) = row?;
+                process_row(file_id, f_root_id, folder_id, width, height);
+            }
+        } else {
             let mut stmt = self.conn.prepare(
                 "SELECT id, root_id, folder_id, width, height FROM files WHERE missing = 0",
             )?;
-            let rows = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, Option<i64>>(3)?,
-                    r.get::<_, Option<i64>>(4)?,
-                ))
-            })?;
-            for row in rows {
+            for row in stmt.query_map([], map_row)? {
                 let (file_id, f_root_id, folder_id, width, height) = row?;
-                if let Some(rid) = root_id {
-                    if f_root_id != rid {
-                        continue;
-                    }
-                }
-                let eff = ctx.effective_tag_ids(file_id, folder_id);
-                for tid in eff {
-                    *counts.entry(tid).or_default() += 1;
-                    used_in_root.insert(tid);
-                }
-                if ctx.root_auto_aspect.get(&f_root_id).copied().unwrap_or(false) {
-                    if let Some((aid, _)) = derive_aspect(width, height) {
-                        *counts.entry(aid).or_default() += 1;
-                        used_in_root.insert(aid);
-                    }
-                }
+                process_row(file_id, f_root_id, folder_id, width, height);
             }
         }
 
@@ -1693,11 +1777,11 @@ impl Database {
             .tags_map
             .iter()
             .filter(|(id, _)| root_id.is_none() || used_in_root.contains(*id))
-            .map(|(&id, (dim, name))| TagSummary {
+            .map(|(&id, (dim, name, full))| TagSummary {
                 id,
                 dimension: dim.clone(),
                 name: name.clone(),
-                full: format_tag_full(dim, name),
+                full: full.clone(),
                 file_count: *counts.get(&id).unwrap_or(&0),
             })
             .collect();
@@ -1728,7 +1812,7 @@ impl Database {
     }
 
     pub fn browse(&self, filter: &FileFilter, thumbs_dir: &Path) -> Result<BrowseResult> {
-        let ctx = self.load_context()?;
+        let ctx = self.load_context(filter.root_id)?;
 
         // Compute folder subtree set (always recursive for dynamic facet aggregation)
         let subtree_folders: Option<HashSet<i64>> = filter.folder_id.map(|target_fid| {
@@ -1744,7 +1828,7 @@ impl Database {
             None => ctx.root_auto_aspect.values().any(|&v| v),
         };
 
-        // Parse tag filters into normalized "dimension:name" (supports @aspect aliases)
+        // Parse tag filters into normalized "dimension:name" and resolve directly to integer tag IDs
         let required_tags: Vec<String> = filter
             .tags_all
             .iter()
@@ -1755,162 +1839,194 @@ impl Database {
             .iter()
             .filter_map(|t| normalize_filter_tag(t, auto_aspect_active))
             .collect();
+
+        let mut required_tag_ids: Vec<i64> = Vec::with_capacity(required_tags.len());
+        let mut impossible_required = false;
+        for req in &required_tags {
+            if let Some(&tid) = ctx.full_to_tag_id.get(req) {
+                required_tag_ids.push(tid);
+            } else {
+                // Requested tag does not exist in DB -> 0 files can match
+                impossible_required = true;
+                break;
+            }
+        }
+        let excluded_tag_ids: Vec<i64> = excluded_tags
+            .iter()
+            .filter_map(|ex| ctx.full_to_tag_id.get(ex).copied())
+            .collect();
+
         let query_lower = filter
             .query
             .as_deref()
             .map(|s| s.trim().to_lowercase())
             .filter(|s| !s.is_empty());
 
-        let mut stmt = self.conn.prepare(
-            "SELECT id, root_id, folder_id, rel_path, filename, ext, media_type,
-                    size, mtime, md5, width, height, duration_sec,
-                    video_codec, audio_codec, episode_num
-             FROM files
-             WHERE missing = 0",
-        )?;
+        let current_is_series = filter
+            .folder_id
+            .and_then(|fid| ctx.folders_map.get(&fid))
+            .map(|f| f.is_series)
+            .unwrap_or(false);
+        let do_collapse = filter.collapse_series && !current_is_series;
 
-        let mut matched_files: Vec<FileEntry> = Vec::new();
+        // Single directory scan instead of N per-file NTFS stat() syscalls
+        let thumb_ids = scan_existing_thumb_ids(thumbs_dir);
+
+        let mut raw_standalone: Vec<FileRaw> = Vec::new();
+        let mut series_accums: HashMap<i64, SeriesAccum> = HashMap::new();
         let mut facet_counts: HashMap<i64, usize> = HashMap::new();
-        let rows = stmt.query_map([], |r| {
-            Ok(FileRaw {
-                id: r.get(0)?,
-                root_id: r.get(1)?,
-                folder_id: r.get(2)?,
-                rel_path: r.get(3)?,
-                filename: r.get(4)?,
-                ext: r.get(5)?,
-                media_type: r.get(6)?,
-                size: r.get(7)?,
-                mtime: r.get(8)?,
-                md5: r.get(9)?,
-                width: r.get(10)?,
-                height: r.get(11)?,
-                duration_sec: r.get(12)?,
-                video_codec: r.get(13)?,
-                audio_codec: r.get(14)?,
-                episode_num: r.get(15)?,
-            })
-        })?;
+        let mut tag_buf: HashSet<i64> = HashSet::with_capacity(16);
 
-        for row in rows {
-            let f = row?;
-            if let Some(rid) = filter.root_id {
-                if f.root_id != rid {
-                    continue;
-                }
-            }
-            if let Some(ref set) = subtree_folders {
-                if !set.contains(&f.folder_id) {
-                    continue;
-                }
-            }
-
-            let badges = ctx.build_file_badges(f.id, f.folder_id);
-            // Built-in auto-aspect never counts as a manual/AI tag for `untagged_only`
-            if filter.untagged_only && !badges.is_empty() {
-                continue;
-            }
-
-            let virtual_aspect = if ctx
-                .root_auto_aspect
-                .get(&f.root_id)
-                .copied()
-                .unwrap_or(false)
-            {
-                derive_aspect(f.width, f.height)
-            } else {
-                None
+        if !impossible_required {
+            let map_file = |r: &rusqlite::Row<'_>| -> rusqlite::Result<FileRaw> {
+                Ok(FileRaw {
+                    id: r.get(0)?,
+                    root_id: r.get(1)?,
+                    folder_id: r.get(2)?,
+                    rel_path: r.get(3)?,
+                    filename: r.get(4)?,
+                    ext: r.get(5)?,
+                    media_type: r.get(6)?,
+                    size: r.get(7)?,
+                    mtime: r.get(8)?,
+                    md5: r.get(9)?,
+                    width: r.get(10)?,
+                    height: r.get(11)?,
+                    duration_sec: r.get(12)?,
+                    video_codec: r.get(13)?,
+                    audio_codec: r.get(14)?,
+                    episode_num: r.get(15)?,
+                })
             };
-            let virtual_aspect_full =
-                virtual_aspect.map(|(_, aname)| format_tag_full(AUTO_ASPECT_DIM, aname));
 
-            let mut badge_full_set: HashSet<&str> =
-                badges.iter().map(|b| b.full.as_str()).collect();
-            if let Some(ref vfull) = virtual_aspect_full {
-                badge_full_set.insert(vfull.as_str());
-            }
-            if !required_tags
-                .iter()
-                .all(|req| badge_full_set.contains(req.as_str()))
-            {
-                continue;
-            }
-            if !excluded_tags.is_empty()
-                && excluded_tags
-                    .iter()
-                    .any(|ex| badge_full_set.contains(ex.as_str()))
-            {
-                continue;
-            }
+            let all_rows: Vec<FileRaw> = if let Some(rid) = filter.root_id {
+                let mut stmt = self.conn.prepare(
+                    "SELECT id, root_id, folder_id, rel_path, filename, ext, media_type,
+                            size, mtime, md5, width, height, duration_sec,
+                            video_codec, audio_codec, episode_num
+                     FROM files
+                     WHERE missing = 0 AND root_id = ?1",
+                )?;
+                stmt.query_map(params![rid], map_file)?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+            } else {
+                let mut stmt = self.conn.prepare(
+                    "SELECT id, root_id, folder_id, rel_path, filename, ext, media_type,
+                            size, mtime, md5, width, height, duration_sec,
+                            video_codec, audio_codec, episode_num
+                     FROM files
+                     WHERE missing = 0",
+                )?;
+                stmt.query_map([], map_file)?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+            };
 
-            if let Some(ref q) = query_lower {
-                let in_name = f.filename.to_lowercase().contains(q);
-                let in_path = f.rel_path.to_lowercase().contains(q);
-                let in_tag = badges.iter().any(|b| b.full.to_lowercase().contains(q))
-                    || virtual_aspect_full
-                        .as_deref()
-                        .map(|v| v.to_lowercase().contains(q))
-                        .unwrap_or(false);
-                if !in_name && !in_path && !in_tag {
+            for f in all_rows {
+                if let Some(ref set) = subtree_folders {
+                    if !set.contains(&f.folder_id) {
+                        continue;
+                    }
+                }
+
+                // Collect integer effective tag IDs into reusable buffer (zero HashSet allocations)
+                ctx.collect_effective_tag_ids(f.id, f.folder_id, &mut tag_buf);
+                // Built-in auto-aspect never counts as a manual/AI tag for `untagged_only`
+                if filter.untagged_only && !tag_buf.is_empty() {
                     continue;
                 }
-            }
 
-            // Aggregate dynamic facet counts across all matching files in the active folder subtree
-            for b in &badges {
-                *facet_counts.entry(b.id).or_default() += 1;
-            }
-            if let Some((aid, _)) = virtual_aspect {
-                *facet_counts.entry(aid).or_default() += 1;
-            }
+                let virtual_aspect = if ctx
+                    .root_auto_aspect
+                    .get(&f.root_id)
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    derive_aspect(f.width, f.height)
+                } else {
+                    None
+                };
+                if let Some((aid, _)) = virtual_aspect {
+                    tag_buf.insert(aid);
+                }
 
-            // When browsing a folder without recursion, only return direct child files in the main list
-            if let Some(target_fid) = filter.folder_id {
-                if !filter.recursive && f.folder_id != target_fid {
+                if !required_tag_ids.is_empty()
+                    && !required_tag_ids.iter().all(|req| tag_buf.contains(req))
+                {
                     continue;
                 }
+                if !excluded_tag_ids.is_empty()
+                    && excluded_tag_ids.iter().any(|ex| tag_buf.contains(ex))
+                {
+                    continue;
+                }
+
+                if let Some(ref q) = query_lower {
+                    let in_name = f.filename.to_lowercase().contains(q);
+                    let in_path = !in_name && f.rel_path.to_lowercase().contains(q);
+                    let in_tag = !in_name
+                        && !in_path
+                        && tag_buf.iter().any(|&tid| {
+                            if let Some((_, _, full)) = ctx.tags_map.get(&tid) {
+                                full.to_lowercase().contains(q)
+                            } else if let Some(aname) = aspect_info_by_id(tid) {
+                                format_tag_full(AUTO_ASPECT_DIM, aname)
+                                    .to_lowercase()
+                                    .contains(q)
+                            } else {
+                                false
+                            }
+                        });
+                    if !in_name && !in_path && !in_tag {
+                        continue;
+                    }
+                }
+
+                // Aggregate dynamic facet counts across all matching files in the active folder subtree
+                for &tid in &tag_buf {
+                    *facet_counts.entry(tid).or_default() += 1;
+                }
+
+                // When browsing a folder without recursion, only return direct child files in the main list
+                if let Some(target_fid) = filter.folder_id {
+                    if !filter.recursive && f.folder_id != target_fid {
+                        continue;
+                    }
+                }
+
+                if do_collapse {
+                    if let Some(Some(sfid)) = ctx.nearest_series.get(&f.folder_id).copied() {
+                        let has_thumb = thumb_ids.contains(&f.id);
+                        let acc = series_accums.entry(sfid).or_default();
+                        acc.episode_count += 1;
+                        acc.total_size += f.size;
+                        acc.total_duration_sec += f.duration_sec.unwrap_or(0.0);
+                        // Pick first natural-ordered episode (preferring one with cached thumb) as cover
+                        let replace_cover = match &acc.cover_choice {
+                            None => true,
+                            Some((best_has_thumb, best_name, _)) => {
+                                (has_thumb && !*best_has_thumb)
+                                    || (has_thumb == *best_has_thumb
+                                        && natural_cmp(&f.filename, best_name)
+                                            == std::cmp::Ordering::Less)
+                            }
+                        };
+                        if replace_cover {
+                            acc.cover_choice = Some((has_thumb, f.filename, f.id));
+                        }
+                        for &tid in &tag_buf {
+                            if tid > 0 {
+                                acc.tag_ids.insert(tid);
+                            }
+                        }
+                        continue;
+                    }
+                }
+
+                raw_standalone.push(f);
             }
-
-            let root_path = ctx
-                .root_paths
-                .get(&f.root_id)
-                .map(|s| s.as_str())
-                .unwrap_or("");
-            let abs_path = join_root_rel(root_path, &f.rel_path)
-                .to_string_lossy()
-                .to_string();
-            let has_thumb = thumbs_dir.join(format!("{}.jpg", f.id)).exists();
-            let folder_name = ctx
-                .folders_map
-                .get(&f.folder_id)
-                .map(|d| d.name.clone())
-                .unwrap_or_default();
-
-            matched_files.push(FileEntry {
-                id: f.id,
-                root_id: f.root_id,
-                folder_id: f.folder_id,
-                folder_name,
-                rel_path: f.rel_path,
-                abs_path,
-                filename: f.filename,
-                ext: f.ext,
-                media_type: f.media_type,
-                size: f.size,
-                mtime: f.mtime,
-                md5: f.md5,
-                width: f.width,
-                height: f.height,
-                duration_sec: f.duration_sec,
-                video_codec: f.video_codec,
-                audio_codec: f.audio_codec,
-                episode_num: f.episode_num,
-                has_thumb,
-                tags: badges,
-            });
         }
 
-        // Natural & column sorting with asc/desc support
+        // Natural & column sorting with Schwartzian precomputed episode keys (O(N) regex runs instead of O(N log N))
         let sort_key = filter.sort_by.as_deref().unwrap_or("episode");
         let desc = match filter.sort_dir.as_deref() {
             Some("desc") => true,
@@ -1918,84 +2034,130 @@ impl Database {
             _ => matches!(sort_key, "mtime" | "size" | "duration" | "resolution"),
         };
 
-        matched_files.sort_by(|a, b| {
-            let ord = match sort_key {
-                "mtime" => a.mtime.cmp(&b.mtime),
-                "size" => a.size.cmp(&b.size),
-                "duration" => a
+        match sort_key {
+            "mtime" => raw_standalone.sort_by(|a, b| {
+                let ord = a.mtime.cmp(&b.mtime);
+                if desc { ord.reverse() } else { ord }
+            }),
+            "size" => raw_standalone.sort_by(|a, b| {
+                let ord = a.size.cmp(&b.size);
+                if desc { ord.reverse() } else { ord }
+            }),
+            "duration" => raw_standalone.sort_by(|a, b| {
+                let ord = a
                     .duration_sec
                     .unwrap_or(0.0)
                     .partial_cmp(&b.duration_sec.unwrap_or(0.0))
-                    .unwrap_or(std::cmp::Ordering::Equal),
-                "resolution" => {
-                    let pa = a.width.unwrap_or(0) * a.height.unwrap_or(0);
-                    let pb = b.width.unwrap_or(0) * b.height.unwrap_or(0);
-                    pa.cmp(&pb)
-                        .then_with(|| natural_cmp(&a.filename, &b.filename))
-                }
-                "name" => natural_cmp(&a.filename, &b.filename),
-                _ => {
-                    let ea = extract_episode_num_in_folder(&a.filename, Some(&a.folder_name))
-                        .or(a.episode_num);
-                    let eb = extract_episode_num_in_folder(&b.filename, Some(&b.folder_name))
-                        .or(b.episode_num);
-                    match (ea, eb) {
+                    .unwrap_or(std::cmp::Ordering::Equal);
+                if desc { ord.reverse() } else { ord }
+            }),
+            "resolution" => raw_standalone.sort_by(|a, b| {
+                let pa = a.width.unwrap_or(0) * a.height.unwrap_or(0);
+                let pb = b.width.unwrap_or(0) * b.height.unwrap_or(0);
+                let ord = pa
+                    .cmp(&pb)
+                    .then_with(|| natural_cmp(&a.filename, &b.filename));
+                if desc { ord.reverse() } else { ord }
+            }),
+            "name" => raw_standalone.sort_by(|a, b| {
+                let ord = natural_cmp(&a.filename, &b.filename);
+                if desc { ord.reverse() } else { ord }
+            }),
+            _ => {
+                // Precompute episode_num once per file instead of inside comparator
+                let mut keyed: Vec<(Option<f64>, FileRaw)> = raw_standalone
+                    .into_iter()
+                    .map(|f| {
+                        let folder_name = ctx
+                            .folders_map
+                            .get(&f.folder_id)
+                            .map(|d| d.name.as_str());
+                        let ep = extract_episode_num_in_folder(&f.filename, folder_name)
+                            .or(f.episode_num);
+                        (ep, f)
+                    })
+                    .collect();
+                keyed.sort_by(|(ea, a), (eb, b)| {
+                    let ord = match (ea, eb) {
                         (Some(va), Some(vb)) => va
-                            .partial_cmp(&vb)
+                            .partial_cmp(vb)
                             .unwrap_or(std::cmp::Ordering::Equal)
                             .then_with(|| natural_cmp(&a.filename, &b.filename)),
                         (Some(_), None) => std::cmp::Ordering::Less,
                         (None, Some(_)) => std::cmp::Ordering::Greater,
                         (None, None) => natural_cmp(&a.filename, &b.filename),
-                    }
-                }
-            };
-            if desc { ord.reverse() } else { ord }
-        });
-
-        // 剧集折叠：当处于非单剧集内部浏览且开启 collapse_series 时，把 is_series 文件夹里的文件折叠为剧集卡片
-        let current_is_series = filter
-            .folder_id
-            .and_then(|fid| ctx.folders_map.get(&fid))
-            .map(|f| f.is_series)
-            .unwrap_or(false);
-
-        let mut series_cards: Vec<SeriesCard> = Vec::new();
-        let final_files: Vec<FileEntry>;
-        if filter.collapse_series && !current_is_series {
-            let mut series_groups: HashMap<i64, Vec<FileEntry>> = HashMap::new();
-            let mut standalone: Vec<FileEntry> = Vec::new();
-            for f in matched_files {
-                // 查找文件所属最近的 is_series 祖先文件夹
-                let series_fid = ctx.ancestors.get(&f.folder_id).and_then(|chain| {
-                    chain
-                        .iter()
-                        .copied()
-                        .find(|&fid| ctx.folders_map.get(&fid).map(|d| d.is_series).unwrap_or(false))
+                    };
+                    if desc { ord.reverse() } else { ord }
                 });
-                if let Some(sfid) = series_fid {
-                    series_groups.entry(sfid).or_default().push(f);
-                } else {
-                    standalone.push(f);
-                }
+                raw_standalone = keyed.into_iter().map(|(_, f)| f).collect();
             }
-            for (sfid, eps) in series_groups {
+        }
+
+        let total_files = raw_standalone.len();
+        let take_n = filter.limit.unwrap_or(total_files);
+        let files: Vec<FileEntry> = raw_standalone
+            .into_iter()
+            .take(take_n)
+            .map(|f| {
+                let root_path = ctx
+                    .root_paths
+                    .get(&f.root_id)
+                    .map(|s| s.as_str())
+                    .unwrap_or("");
+                let abs_path = join_root_rel(root_path, &f.rel_path)
+                    .to_string_lossy()
+                    .to_string();
+                let has_thumb = thumb_ids.contains(&f.id);
+                let folder_name = ctx
+                    .folders_map
+                    .get(&f.folder_id)
+                    .map(|d| d.name.clone())
+                    .unwrap_or_default();
+                let tags = ctx.build_file_badges(f.id, f.folder_id);
+                FileEntry {
+                    id: f.id,
+                    root_id: f.root_id,
+                    folder_id: f.folder_id,
+                    folder_name,
+                    rel_path: f.rel_path,
+                    abs_path,
+                    filename: f.filename,
+                    ext: f.ext,
+                    media_type: f.media_type,
+                    size: f.size,
+                    mtime: f.mtime,
+                    md5: f.md5,
+                    width: f.width,
+                    height: f.height,
+                    duration_sec: f.duration_sec,
+                    video_codec: f.video_codec,
+                    audio_codec: f.audio_codec,
+                    episode_num: f.episode_num,
+                    has_thumb,
+                    tags,
+                }
+            })
+            .collect();
+
+        // Build collapsed series cards from lightweight accumulators
+        let mut series_cards: Vec<SeriesCard> = Vec::with_capacity(series_accums.len());
+        if do_collapse {
+            for (sfid, acc) in series_accums {
                 if let Some(folder) = ctx.folders_map.get(&sfid) {
-                    let cover_file_id = eps.iter().find(|e| e.has_thumb).or_else(|| eps.first()).map(|e| e.id);
-                    let total_size = eps.iter().map(|e| e.size).sum();
-                    let total_duration_sec = eps.iter().filter_map(|e| e.duration_sec).sum();
-                    // Union folder's own tags with tags present on its episodes (for mixed-tag series)
-                    let mut tag_seen: HashSet<i64> = HashSet::new();
-                    let mut combined_tags: Vec<TagBadge> = Vec::new();
-                    for b in ctx.build_folder_badges(folder.id) {
-                        if tag_seen.insert(b.id) {
-                            combined_tags.push(b);
-                        }
-                    }
-                    for ep in &eps {
-                        for b in &ep.tags {
-                            if tag_seen.insert(b.id) {
-                                combined_tags.push(b.clone());
+                    let cover_file_id = acc.cover_choice.map(|(_, _, id)| id);
+                    let mut combined_tags = ctx.build_folder_badges(folder.id);
+                    let mut seen: HashSet<i64> = combined_tags.iter().map(|b| b.id).collect();
+                    for tid in acc.tag_ids {
+                        if seen.insert(tid) {
+                            if let Some((dim, name, full)) = ctx.tags_map.get(&tid) {
+                                combined_tags.push(TagBadge {
+                                    id: tid,
+                                    dimension: dim.clone(),
+                                    name: name.clone(),
+                                    full: full.clone(),
+                                    source: "manual".to_string(),
+                                    inherited: false,
+                                });
                             }
                         }
                     }
@@ -2005,9 +2167,9 @@ impl Database {
                         root_id: folder.root_id,
                         name: folder.name.clone(),
                         rel_path: folder.rel_path.clone(),
-                        episode_count: eps.len(),
-                        total_size,
-                        total_duration_sec,
+                        episode_count: acc.episode_count,
+                        total_size: acc.total_size,
+                        total_duration_sec: acc.total_duration_sec,
                         cover_file_id,
                         tags: combined_tags,
                     });
@@ -2024,19 +2186,14 @@ impl Database {
                 };
                 if desc { ord.reverse() } else { ord }
             });
-            final_files = standalone;
-        } else {
-            final_files = matched_files;
         }
 
-        let total_files = final_files.len();
-        let files = if let Some(limit) = filter.limit {
-            final_files.into_iter().take(limit).collect()
+        // Only compute folder aggregates when browsing inside a specific folder
+        let folder_agg = if filter.folder_id.is_some() {
+            self.compute_folder_aggregates(&ctx, filter.root_id)?
         } else {
-            final_files
+            HashMap::new()
         };
-
-        let folder_agg = self.compute_folder_aggregates(&ctx)?;
 
         // 当前目录与面包屑 + 直接子文件夹（仅在无过滤条件且指定 folder_id 时返回子文件夹列表，像系统资源管理器一样）
         let current_folder = filter.folder_id.and_then(|fid| {
@@ -2151,9 +2308,8 @@ impl Database {
         let mut facets: Vec<TagSummary> = ctx
             .tags_map
             .iter()
-            .filter_map(|(&id, (dim, name))| {
+            .filter_map(|(&id, (dim, name, full))| {
                 let count = *facet_counts.get(&id).unwrap_or(&0);
-                let full = format_tag_full(dim, name);
                 if count > 0
                     || active_filter_tags.contains(full.as_str())
                     || empty_folder_tag_ids.contains(&id)
@@ -2162,7 +2318,7 @@ impl Database {
                         id,
                         dimension: dim.clone(),
                         name: name.clone(),
-                        full,
+                        full: full.clone(),
                         file_count: count,
                     })
                 } else {
@@ -2206,7 +2362,6 @@ impl Database {
     }
 
     pub fn get_file_by_id(&self, file_id: i64, thumbs_dir: &Path) -> Result<Option<FileEntry>> {
-        let ctx = self.load_context()?;
         let raw = self
             .conn
             .query_row(
@@ -2237,44 +2392,46 @@ impl Database {
                 },
             )
             .optional()?;
-        Ok(raw.map(|f| {
-            let root_path = ctx
-                .root_paths
-                .get(&f.root_id)
-                .map(|s| s.as_str())
-                .unwrap_or("");
-            let abs_path = join_root_rel(root_path, &f.rel_path)
-                .to_string_lossy()
-                .to_string();
-            let has_thumb = thumbs_dir.join(format!("{}.jpg", f.id)).exists();
-            let tags = ctx.build_file_badges(f.id, f.folder_id);
-            let folder_name = ctx
-                .folders_map
-                .get(&f.folder_id)
-                .map(|d| d.name.clone())
-                .unwrap_or_default();
-            FileEntry {
-                id: f.id,
-                root_id: f.root_id,
-                folder_id: f.folder_id,
-                folder_name,
-                rel_path: f.rel_path,
-                abs_path,
-                filename: f.filename,
-                ext: f.ext,
-                media_type: f.media_type,
-                size: f.size,
-                mtime: f.mtime,
-                md5: f.md5,
-                width: f.width,
-                height: f.height,
-                duration_sec: f.duration_sec,
-                video_codec: f.video_codec,
-                audio_codec: f.audio_codec,
-                episode_num: f.episode_num,
-                has_thumb,
-                tags,
-            }
+        let Some(f) = raw else {
+            return Ok(None);
+        };
+        let ctx = self.load_context(Some(f.root_id))?;
+        let root_path = ctx
+            .root_paths
+            .get(&f.root_id)
+            .map(|s| s.as_str())
+            .unwrap_or("");
+        let abs_path = join_root_rel(root_path, &f.rel_path)
+            .to_string_lossy()
+            .to_string();
+        let has_thumb = thumbs_dir.join(format!("{}.jpg", f.id)).exists();
+        let tags = ctx.build_file_badges(f.id, f.folder_id);
+        let folder_name = ctx
+            .folders_map
+            .get(&f.folder_id)
+            .map(|d| d.name.clone())
+            .unwrap_or_default();
+        Ok(Some(FileEntry {
+            id: f.id,
+            root_id: f.root_id,
+            folder_id: f.folder_id,
+            folder_name,
+            rel_path: f.rel_path,
+            abs_path,
+            filename: f.filename,
+            ext: f.ext,
+            media_type: f.media_type,
+            size: f.size,
+            mtime: f.mtime,
+            md5: f.md5,
+            width: f.width,
+            height: f.height,
+            duration_sec: f.duration_sec,
+            video_codec: f.video_codec,
+            audio_codec: f.audio_codec,
+            episode_num: f.episode_num,
+            has_thumb,
+            tags,
         }))
     }
 
@@ -2314,23 +2471,29 @@ impl Database {
             }
         };
 
-        let ctx = self.load_context()?;
+        let ctx = self.load_context(root_id)?;
         let mut untagged_count = 0usize;
-        {
+        if let Some(rid) = root_id {
             let mut stmt = self
                 .conn
-                .prepare("SELECT id, root_id, folder_id FROM files WHERE missing = 0")?;
-            let rows = stmt.query_map([], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+                .prepare("SELECT id, folder_id FROM files WHERE missing = 0 AND root_id = ?1")?;
+            let rows = stmt.query_map(params![rid], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
             })?;
             for row in rows {
-                let (fid, r_id, did) = row?;
-                if let Some(rid) = root_id {
-                    if r_id != rid {
-                        continue;
-                    }
+                let (fid, did) = row?;
+                if !ctx.has_any_tag(fid, did) {
+                    untagged_count += 1;
                 }
-                if ctx.effective_tag_ids(fid, did).is_empty() {
+            }
+        } else {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, folder_id FROM files WHERE missing = 0")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+            for row in rows {
+                let (fid, did) = row?;
+                if !ctx.has_any_tag(fid, did) {
                     untagged_count += 1;
                 }
             }
@@ -2346,7 +2509,7 @@ impl Database {
 
     /// Run lint & integrity checks against configured tag rules and library health
     pub fn check_library(&self, root_id: Option<i64>, verify_disk: bool) -> Result<CheckReport> {
-        let ctx = self.load_context()?;
+        let ctx = self.load_context(root_id)?;
         let rules = self.list_root_rules(root_id)?;
         let mut rules_by_root: HashMap<i64, Vec<TagRule>> = HashMap::new();
         for rule in rules {
@@ -2552,7 +2715,7 @@ impl Database {
                         }
                         for &(tid, _) in own_tags {
                             if inherited_ids.contains(&tid) {
-                                if let Some((dim, name)) = ctx.tags_map.get(&tid) {
+                                if let Some((dim, name, _)) = ctx.tags_map.get(&tid) {
                                     issues.push(CheckIssue {
                                         severity: "warning".to_string(),
                                         code: "redundant_file_tag".to_string(),
@@ -2597,6 +2760,33 @@ impl Database {
 }
 
 #[derive(Default)]
+struct SeriesAccum {
+    episode_count: usize,
+    total_size: i64,
+    total_duration_sec: f64,
+    cover_choice: Option<(bool, String, i64)>,
+    tag_ids: HashSet<i64>,
+}
+
+fn scan_existing_thumb_ids(thumbs_dir: &Path) -> HashSet<i64> {
+    let mut set = HashSet::new();
+    let Ok(rd) = std::fs::read_dir(thumbs_dir) else {
+        return set;
+    };
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        if let Some(s) = name.to_str() {
+            if let Some(stem) = s.strip_suffix(".jpg") {
+                if let Ok(id) = stem.parse::<i64>() {
+                    set.insert(id);
+                }
+            }
+        }
+    }
+    set
+}
+
+#[derive(Default)]
 struct FolderAgg {
     file_count: i64,
     total_size: i64,
@@ -2637,30 +2827,49 @@ struct QueryContext {
     root_names: HashMap<i64, String>,
     root_auto_aspect: HashMap<i64, bool>,
     folders_map: HashMap<i64, FolderRaw>,
-    tags_map: HashMap<i64, (String, String)>,
+    tags_map: HashMap<i64, (String, String, String)>,
+    full_to_tag_id: HashMap<String, i64>,
     folder_own_tags: HashMap<i64, Vec<(i64, String)>>,
     file_own_tags: HashMap<i64, Vec<(i64, String)>>,
     ancestors: HashMap<i64, Vec<i64>>,
+    nearest_series: HashMap<i64, Option<i64>>,
 }
 
 impl QueryContext {
-    fn effective_tag_ids(&self, file_id: i64, folder_id: i64) -> HashSet<i64> {
-        let mut set = HashSet::new();
+    fn has_any_tag(&self, file_id: i64, folder_id: i64) -> bool {
+        if let Some(own) = self.file_own_tags.get(&file_id) {
+            if !own.is_empty() {
+                return true;
+            }
+        }
+        if let Some(chain) = self.ancestors.get(&folder_id) {
+            for &anc in chain {
+                if let Some(ftags) = self.folder_own_tags.get(&anc) {
+                    if !ftags.is_empty() {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn collect_effective_tag_ids(&self, file_id: i64, folder_id: i64, out: &mut HashSet<i64>) {
+        out.clear();
         if let Some(own) = self.file_own_tags.get(&file_id) {
             for &(tid, _) in own {
-                set.insert(tid);
+                out.insert(tid);
             }
         }
         if let Some(chain) = self.ancestors.get(&folder_id) {
             for &anc in chain {
                 if let Some(ftags) = self.folder_own_tags.get(&anc) {
                     for &(tid, _) in ftags {
-                        set.insert(tid);
+                        out.insert(tid);
                     }
                 }
             }
         }
-        set
     }
 
     fn build_folder_badges(&self, folder_id: i64) -> Vec<TagBadge> {
@@ -2669,12 +2878,12 @@ impl QueryContext {
         if let Some(own) = self.folder_own_tags.get(&folder_id) {
             for (tid, src) in own {
                 if seen.insert(*tid) {
-                    if let Some((dim, name)) = self.tags_map.get(tid) {
+                    if let Some((dim, name, full)) = self.tags_map.get(tid) {
                         out.push(TagBadge {
                             id: *tid,
                             dimension: dim.clone(),
                             name: name.clone(),
-                            full: format_tag_full(dim, name),
+                            full: full.clone(),
                             source: src.clone(),
                             inherited: false,
                         });
@@ -2688,12 +2897,12 @@ impl QueryContext {
                 if let Some(ftags) = self.folder_own_tags.get(&anc) {
                     for (tid, src) in ftags {
                         if seen.insert(*tid) {
-                            if let Some((dim, name)) = self.tags_map.get(tid) {
+                            if let Some((dim, name, full)) = self.tags_map.get(tid) {
                                 out.push(TagBadge {
                                     id: *tid,
                                     dimension: dim.clone(),
                                     name: name.clone(),
-                                    full: format_tag_full(dim, name),
+                                    full: full.clone(),
                                     source: src.clone(),
                                     inherited: true,
                                 });
@@ -2713,12 +2922,12 @@ impl QueryContext {
         if let Some(own) = self.file_own_tags.get(&file_id) {
             for (tid, src) in own {
                 if seen.insert(*tid) {
-                    if let Some((dim, name)) = self.tags_map.get(tid) {
+                    if let Some((dim, name, full)) = self.tags_map.get(tid) {
                         out.push(TagBadge {
                             id: *tid,
                             dimension: dim.clone(),
                             name: name.clone(),
-                            full: format_tag_full(dim, name),
+                            full: full.clone(),
                             source: src.clone(),
                             inherited: false,
                         });
@@ -2731,12 +2940,12 @@ impl QueryContext {
                 if let Some(ftags) = self.folder_own_tags.get(&anc) {
                     for (tid, src) in ftags {
                         if seen.insert(*tid) {
-                            if let Some((dim, name)) = self.tags_map.get(tid) {
+                            if let Some((dim, name, full)) = self.tags_map.get(tid) {
                                 out.push(TagBadge {
                                     id: *tid,
                                     dimension: dim.clone(),
                                     name: name.clone(),
-                                    full: format_tag_full(dim, name),
+                                    full: full.clone(),
                                     source: src.clone(),
                                     inherited: true,
                                 });

@@ -349,9 +349,10 @@ fn parse_root_id_query(raw_q: Option<&str>) -> Option<i64> {
 
 async fn api_stats(State(state): State<AppState>, RawQuery(raw_q): RawQuery) -> Response {
     let root_id = parse_root_id_query(raw_q.as_deref());
-    let db = state.db.lock().unwrap();
-    match db.stats(root_id) {
-        Ok(s) => Json(s).into_response(),
+    let db_arc = state.db.clone();
+    match tokio::task::spawn_blocking(move || db_arc.lock().unwrap().stats(root_id)).await {
+        Ok(Ok(s)) => Json(s).into_response(),
+        Ok(Err(e)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
@@ -605,9 +606,10 @@ async fn api_delete_root(State(state): State<AppState>, AxumPath(id): AxumPath<i
 
 async fn api_list_folders(State(state): State<AppState>, RawQuery(raw_q): RawQuery) -> Response {
     let root_id = parse_root_id_query(raw_q.as_deref());
-    let db = state.db.lock().unwrap();
-    match db.list_folder_tree(root_id) {
-        Ok(tree) => Json(tree).into_response(),
+    let db_arc = state.db.clone();
+    match tokio::task::spawn_blocking(move || db_arc.lock().unwrap().list_folder_tree(root_id)).await {
+        Ok(Ok(tree)) => Json(tree).into_response(),
+        Ok(Err(e)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
@@ -680,18 +682,21 @@ async fn api_remove_folder_tag(
 
 async fn api_list_tags(State(state): State<AppState>, RawQuery(raw_q): RawQuery) -> Response {
     let root_id = parse_root_id_query(raw_q.as_deref());
-    let db = state.db.lock().unwrap();
-    match db.list_tags_with_counts(root_id) {
-        Ok(list) => Json(list).into_response(),
+    let db_arc = state.db.clone();
+    match tokio::task::spawn_blocking(move || db_arc.lock().unwrap().list_tags_with_counts(root_id)).await {
+        Ok(Ok(list)) => Json(list).into_response(),
+        Ok(Err(e)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
 
 async fn api_browse(State(state): State<AppState>, RawQuery(raw_q): RawQuery) -> Response {
     let filter = parse_browse_query(raw_q.as_deref().unwrap_or(""));
-    let db = state.db.lock().unwrap();
-    match db.browse(&filter, &state.paths.thumbs_dir) {
-        Ok(res) => Json(res).into_response(),
+    let db_arc = state.db.clone();
+    let thumbs_dir = state.paths.thumbs_dir.clone();
+    match tokio::task::spawn_blocking(move || db_arc.lock().unwrap().browse(&filter, &thumbs_dir)).await {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }

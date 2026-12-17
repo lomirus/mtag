@@ -199,57 +199,68 @@ pub fn generate_video_thumbnail(video_path: &Path, thumb_path: &Path, duration_s
     matches!(status, Ok(s) if s.success()) && thumb_path.exists()
 }
 
-/// Natural sort comparison: compares embedded numbers numerically so "1-3.mp4" < "1-11.mp4"
+/// Natural sort comparison (zero heap allocations): compares embedded numbers numerically so "1-3.mp4" < "1-11.mp4"
 pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     use std::cmp::Ordering;
-    let mut ia = a.chars().peekable();
-    let mut ib = b.chars().peekable();
+    let mut sa = a;
+    let mut sb = b;
 
     loop {
-        match (ia.peek(), ib.peek()) {
-            (None, None) => return Ordering::Equal,
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-            (Some(&ca), Some(&cb)) => {
-                if ca.is_ascii_digit() && cb.is_ascii_digit() {
-                    let mut na = String::new();
-                    while let Some(&c) = ia.peek() {
-                        if c.is_ascii_digit() {
-                            na.push(c);
-                            ia.next();
-                        } else {
-                            break;
-                        }
-                    }
-                    let mut nb = String::new();
-                    while let Some(&c) = ib.peek() {
-                        if c.is_ascii_digit() {
-                            nb.push(c);
-                            ib.next();
-                        } else {
-                            break;
-                        }
-                    }
-                    let ta = na.trim_start_matches('0');
-                    let tb = nb.trim_start_matches('0');
-                    let ord = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb));
-                    if ord != Ordering::Equal {
-                        return ord;
-                    }
-                    // Same numeric value: shorter zero-padding or exact length tie-break
-                    let len_ord = na.len().cmp(&nb.len());
-                    if len_ord != Ordering::Equal {
-                        return len_ord;
-                    }
-                } else {
-                    let la = ca.to_lowercase().next().unwrap_or(ca);
-                    let lb = cb.to_lowercase().next().unwrap_or(cb);
-                    ia.next();
-                    ib.next();
-                    if la != lb {
-                        return la.cmp(&lb);
-                    }
-                }
+        if sa.is_empty() && sb.is_empty() {
+            return Ordering::Equal;
+        }
+        if sa.is_empty() {
+            return Ordering::Less;
+        }
+        if sb.is_empty() {
+            return Ordering::Greater;
+        }
+
+        let ba = sa.as_bytes()[0];
+        let bb = sb.as_bytes()[0];
+        if ba.is_ascii_digit() && bb.is_ascii_digit() {
+            let da = sa
+                .as_bytes()
+                .iter()
+                .position(|c| !c.is_ascii_digit())
+                .unwrap_or(sa.len());
+            let db = sb
+                .as_bytes()
+                .iter()
+                .position(|c| !c.is_ascii_digit())
+                .unwrap_or(sb.len());
+            let na = &sa[..da];
+            let nb = &sb[..db];
+            sa = &sa[da..];
+            sb = &sb[db..];
+
+            let ta = na.trim_start_matches('0');
+            let tb = nb.trim_start_matches('0');
+            let ord = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb));
+            if ord != Ordering::Equal {
+                return ord;
+            }
+            let len_ord = na.len().cmp(&nb.len());
+            if len_ord != Ordering::Equal {
+                return len_ord;
+            }
+        } else if ba < 128 && bb < 128 {
+            let la = ba.to_ascii_lowercase();
+            let lb = bb.to_ascii_lowercase();
+            sa = &sa[1..];
+            sb = &sb[1..];
+            if la != lb {
+                return la.cmp(&lb);
+            }
+        } else {
+            let ca = sa.chars().next().unwrap();
+            let cb = sb.chars().next().unwrap();
+            sa = &sa[ca.len_utf8()..];
+            sb = &sb[cb.len_utf8()..];
+            let la = ca.to_lowercase().next().unwrap_or(ca);
+            let lb = cb.to_lowercase().next().unwrap_or(cb);
+            if la != lb {
+                return la.cmp(&lb);
             }
         }
     }
