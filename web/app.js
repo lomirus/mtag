@@ -13,6 +13,10 @@ const state = {
   view: "list", // list | grid
   doubleClickAction: "web", // web | system
   hideFilteredTags: false,
+  lanShare: false,
+  networkInfo: null,
+  lanSwitching: false,
+  lanRemoteClosed: false,
 
   roots: [],
   folders: [],
@@ -304,24 +308,102 @@ async function loadSettings() {
     if (typeof s?.hide_filtered_tags === "boolean") {
       state.hideFilteredTags = s.hide_filtered_tags;
     }
+    if (typeof s?.lan_share === "boolean") {
+      state.lanShare = s.lan_share;
+    }
   } catch {
     applyStaticI18n();
   }
+  await loadNetworkInfo();
   syncSettingsControls();
   syncCollapseButton();
 }
 
-async function saveSettingsToServer() {
+async function loadNetworkInfo() {
   try {
-    await api("/api/settings", {
-      method: "PUT",
-      body: JSON.stringify({
-        language: getLang(),
-        double_click_action: state.doubleClickAction,
-        hide_filtered_tags: state.hideFilteredTags,
-      }),
-    });
+    const info = await api("/api/network");
+    state.networkInfo = info;
+    state.lanRemoteClosed = false;
+    if (typeof info?.lan_share === "boolean") {
+      state.lanShare = info.lan_share;
+    }
+    return info;
+  } catch {
+    return null;
+  }
+}
+
+async function saveSettingsToServer() {
+  return api("/api/settings", {
+    method: "PUT",
+    body: JSON.stringify({
+      language: getLang(),
+      double_click_action: state.doubleClickAction,
+      hide_filtered_tags: state.hideFilteredTags,
+      lan_share: state.lanShare,
+    }),
+  });
+}
+
+function isLocalBrowserHost() {
+  const h = (window.location.hostname || "").toLowerCase();
+  return h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]";
+}
+
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {}
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
   } catch {}
+  document.body.removeChild(ta);
+  return ok;
+}
+
+async function waitForLanSwitch(desiredLanShare) {
+  const maxAttempts = 16;
+  for (let i = 0; i < maxAttempts; i++) {
+    await new Promise((r) => setTimeout(r, i === 0 ? 120 : 150));
+    try {
+      const info = await api("/api/network");
+      state.networkInfo = info;
+      state.lanRemoteClosed = false;
+      if (typeof info?.lan_share === "boolean") {
+        state.lanShare = info.lan_share;
+      }
+      if (!info.switching && (info.host_override || info.lan_accessible === desiredLanShare || info.last_error)) {
+        return info;
+      }
+    } catch {
+      // If we disabled LAN sharing from a non-loopback client, the remote socket is expected to close.
+      if (!desiredLanShare && !isLocalBrowserHost() && i >= 3) {
+        state.lanRemoteClosed = true;
+        if (state.networkInfo) {
+          state.networkInfo = {
+            ...state.networkInfo,
+            lan_share: false,
+            lan_accessible: false,
+            lan_urls: [],
+            switching: false,
+          };
+        }
+        return state.networkInfo;
+      }
+    }
+  }
+  return await loadNetworkInfo();
 }
 
 function saveActiveRootPref(rootId) {
@@ -1657,6 +1739,79 @@ function syncSettingsControls() {
   if (hideFiltered) {
     hideFiltered.checked = Boolean(state.hideFilteredTags);
   }
+  const lanShare = $("chk-lan-share");
+  if (lanShare) {
+    lanShare.checked = Boolean(state.lanShare);
+    lanShare.disabled = Boolean(state.lanSwitching);
+  }
+  renderLanShareInfo();
+}
+
+function renderLanShareInfo() {
+  const box = $("lan-share-info");
+  if (!box) return;
+  const info = state.networkInfo;
+
+  const parts = [];
+  if (state.lanSwitching) {
+    parts.push(`<div class="lan-share-note">${escapeHtml(t("settingsLanSwitching"))}</div>`);
+  } else if (state.lanRemoteClosed) {
+    parts.push(`<div class="lan-share-note">${escapeHtml(t("settingsLanRemoteClosed"))}</div>`);
+  } else if (info) {
+    if (info.last_error) {
+      parts.push(`<div class="lan-share-error">${escapeHtml(info.last_error)}</div>`);
+    }
+    if (info.host_override) {
+      parts.push(
+        `<div class="lan-share-note">${escapeHtml(
+          t("settingsLanOverrideNote", { host: info.host_override })
+        )}</div>`
+      );
+    }
+    if (info.lan_accessible) {
+      const urls = info.lan_urls || [];
+      if (urls.length > 0) {
+        parts.push(`<div class="lan-share-note">${escapeHtml(t("settingsLanUrlsLabel"))}</div>`);
+        for (const url of urls) {
+          parts.push(`
+            <div class="lan-url-row">
+              <code class="lan-url-code" title="${escapeHtml(url)}">${escapeHtml(url)}</code>
+              <button type="button" class="btn-ghost lan-copy-btn" data-copy-url="${escapeHtml(url)}">${escapeHtml(
+            t("settingsLanCopy")
+          )}</button>
+            </div>
+          `);
+        }
+      } else {
+        parts.push(
+          `<div class="lan-share-note">${escapeHtml(
+            t("settingsLanNoIp", { port: info.port })
+          )}</div>`
+        );
+      }
+    }
+  }
+
+  if (!parts.length) {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }
+  box.classList.remove("hidden");
+  box.innerHTML = parts.join("");
+  box.querySelectorAll("[data-copy-url]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const url = btn.dataset.copyUrl;
+      if (!url) return;
+      const ok = await copyTextToClipboard(url);
+      if (ok) {
+        btn.textContent = t("settingsLanCopied");
+        setTimeout(() => {
+          if (btn.isConnected) btn.textContent = t("settingsLanCopy");
+        }, 1500);
+      }
+    });
+  });
 }
 
 function renderSettingsRoots() {
@@ -2114,6 +2269,7 @@ function openSettingsModal() {
   renderSettingsRoots();
   renderSettingsRootOptions();
   $("modal-settings").classList.remove("hidden");
+  loadNetworkInfo().then(() => syncSettingsControls());
 }
 
 function closeSettingsModal() {
@@ -2887,18 +3043,48 @@ function initEvents() {
     syncSettingsControls();
     syncCollapseButton();
     rerenderDynamicViews();
-    await saveSettingsToServer();
+    try {
+      await saveSettingsToServer();
+    } catch {}
   });
 
   $("select-dblclick").addEventListener("change", async (e) => {
     state.doubleClickAction = e.target.value === "system" ? "system" : "web";
-    await saveSettingsToServer();
+    try {
+      await saveSettingsToServer();
+    } catch {}
   });
 
   $("chk-hide-filtered-tags").addEventListener("change", async (e) => {
     state.hideFilteredTags = Boolean(e.target.checked);
     refreshListTagCellsInPlace();
-    await saveSettingsToServer();
+    try {
+      await saveSettingsToServer();
+    } catch {}
+  });
+
+  $("chk-lan-share").addEventListener("change", async (e) => {
+    const desired = Boolean(e.target.checked);
+    const prev = state.lanShare;
+    state.lanShare = desired;
+    state.lanRemoteClosed = false;
+    const isOverridden = Boolean(state.networkInfo?.host_override);
+    state.lanSwitching = !isOverridden;
+    syncSettingsControls();
+    try {
+      await saveSettingsToServer();
+      if (isOverridden) {
+        await loadNetworkInfo();
+      } else {
+        await waitForLanSwitch(desired);
+      }
+    } catch (err) {
+      state.lanShare = prev;
+      setStatus(err.message, true);
+    } finally {
+      state.lanSwitching = false;
+      syncSettingsControls();
+    }
   });
 
   $("btn-cancel-running-scan").addEventListener("click", cancelRunningScan);

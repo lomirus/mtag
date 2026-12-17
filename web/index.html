@@ -253,6 +253,17 @@
 
         <div class="setting-divider"></div>
 
+        <label class="toggle-inline">
+          <input type="checkbox" id="chk-lan-share" />
+          <span class="setting-label" data-i18n="settingsLanShare">LAN Sharing (allow access from other devices)</span>
+        </label>
+        <p class="modal-desc" data-i18n="settingsLanShareDesc">
+          Listen on 0.0.0.0 so other devices on the same local network can browse and play. Takes effect immediately without restarting. Only enable on trusted networks.
+        </p>
+        <div id="lan-share-info" class="lan-share-info hidden"></div>
+
+        <div class="setting-divider"></div>
+
         <div>
           <div class="setting-section-head">
             <div class="insp-section-title" style="margin-bottom:0;" data-i18n="settingsRoots">Mounted Directories</div>

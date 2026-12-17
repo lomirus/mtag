@@ -165,9 +165,9 @@ pub struct Cli {
 pub enum Commands {
     /// Start the local web explorer and REST API server
     Serve {
-        /// Listen host
-        #[arg(long, default_value = "127.0.0.1")]
-        host: String,
+        /// Listen host override (defaults to 0.0.0.0 when LAN sharing is enabled, otherwise 127.0.0.1)
+        #[arg(long)]
+        host: Option<String>,
         /// Listen port (defaults to the first available port from 18470)
         #[arg(short, long)]
         port: Option<u16>,

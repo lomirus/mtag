@@ -12,16 +12,42 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use rust_embed::Embed;
 use serde::{Deserialize, Serialize};
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
 use tokio_util::io::ReaderStream;
+
+const HOST_LOCAL: &str = "127.0.0.1";
+const HOST_LAN: &str = "0.0.0.0";
 
 #[derive(Embed)]
 #[folder = "web/"]
 struct WebAssets;
+
+struct NetworkRuntime {
+    listening_host: String,
+    desired_host: String,
+    port: u16,
+    host_override: Option<String>,
+    switching: bool,
+    last_error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct NetworkStatus {
+    lan_share: bool,
+    lan_accessible: bool,
+    listening_host: String,
+    port: u16,
+    host_override: Option<String>,
+    local_url: String,
+    lan_urls: Vec<String>,
+    switching: bool,
+    last_error: Option<String>,
+}
 
 #[derive(Clone)]
 struct AppState {
@@ -30,6 +56,8 @@ struct AppState {
     scan_status: Arc<Mutex<ScanStatus>>,
     scan_cancel: Arc<AtomicBool>,
     thumb_sem: Arc<Semaphore>,
+    network: Arc<Mutex<NetworkRuntime>>,
+    rebind_tx: watch::Sender<String>,
 }
 
 #[derive(Serialize)]
@@ -43,23 +71,52 @@ fn err_response(status: StatusCode, msg: impl ToString) -> Response {
 
 pub async fn run_server(
     paths: AppPaths,
-    host: &str,
+    host: Option<&str>,
     port: Option<u16>,
     auto_open: bool,
 ) -> Result<()> {
     let db = Database::open(&paths.db_path)?;
+    let initial_settings = db.get_settings()?;
     let data_dir_display = paths.data_dir.display().to_string();
+
+    let host_override = host
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .map(str::to_string);
+    let mut current_host = host_override.clone().unwrap_or_else(|| {
+        if initial_settings.lan_share {
+            HOST_LAN.to_string()
+        } else {
+            HOST_LOCAL.to_string()
+        }
+    });
+
+    let (initial_listener, bound_port) = bind_initial_listener(&current_host, port).await?;
+
+    let (rebind_tx, mut rebind_rx) = watch::channel(current_host.clone());
+    let network = Arc::new(Mutex::new(NetworkRuntime {
+        listening_host: current_host.clone(),
+        desired_host: current_host.clone(),
+        port: bound_port,
+        host_override: host_override.clone(),
+        switching: false,
+        last_error: None,
+    }));
+
     let state = AppState {
         db: Arc::new(Mutex::new(db)),
         paths,
         scan_status: Arc::new(Mutex::new(ScanStatus::default())),
         scan_cancel: Arc::new(AtomicBool::new(false)),
         thumb_sem: Arc::new(Semaphore::new(2)),
+        network,
+        rebind_tx,
     };
 
     let app = Router::new()
-        // Settings & stats & roots & background scan
+        // Settings & network & stats & roots & background scan
         .route("/api/settings", get(api_get_settings).put(api_update_settings))
+        .route("/api/network", get(api_get_network))
         .route("/api/system/dirs", get(api_list_system_dirs))
         .route("/api/stats", get(api_stats))
         .route("/api/roots", get(api_list_roots))
@@ -100,53 +157,403 @@ pub async fn run_server(
         // 内嵌静态前端
         .route("/", get(serve_index))
         .route("/{*path}", get(serve_static))
-        .with_state(state);
+        .with_state(state.clone());
 
-    let (listener, bound_port) = match port {
-        Some(p) => {
-            let addr = format!("{}:{}", host, p);
-            let l = tokio::net::TcpListener::bind(&addr)
-                .await
-                .map_err(|e| anyhow::anyhow!("Failed to bind {} (port may already be in use): {}", addr, e))?;
-            (l, p)
-        }
-        None => {
-            let mut found = None;
-            for p in 18470u16..18500u16 {
-                let addr = format!("{}:{}", host, p);
-                if let Ok(l) = tokio::net::TcpListener::bind(&addr).await {
-                    found = Some((l, p));
-                    break;
-                }
-            }
-            match found {
-                Some(pair) => pair,
-                None => {
-                    let l = tokio::net::TcpListener::bind(format!("{}:0", host)).await?;
-                    let p = l.local_addr()?.port();
-                    (l, p)
-                }
-            }
-        }
-    };
-
-    let url = format!("http://{}:{}", host, bound_port);
-    println!("mtag server listening on {}", url);
+    let local_url = format_local_url(&current_host, bound_port);
+    print_listen_banner(&current_host, bound_port);
     println!("Data directory: {}", data_dir_display);
     println!("Press Ctrl+C to stop.");
 
     if auto_open {
-        let _ = open_url(&url);
+        let _ = open_url(&local_url);
     }
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    let (ctrl_c_tx, ctrl_c_rx) = watch::channel(false);
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            let _ = ctrl_c_tx.send(true);
+        }
+    });
+
+    let mut current_listener = Some(initial_listener);
+    loop {
+        if *ctrl_c_rx.borrow() {
+            break;
+        }
+
+        let listener = match current_listener.take() {
+            Some(l) => l,
+            None => bind_with_retry(&current_host, bound_port).await?,
+        };
+
+        {
+            let mut net = state.network.lock().unwrap();
+            net.listening_host = current_host.clone();
+            net.switching = false;
+        }
+
+        // Ensure `rebind_rx` has marked the current value as seen before cloning for this serve cycle.
+        let _ = rebind_rx.borrow_and_update();
+        let mut rx_rebind = rebind_rx.clone();
+        let mut rx_ctrl_c = ctrl_c_rx.clone();
+        let rebind_requested = Arc::new(AtomicBool::new(false));
+        let rebind_requested_sig = rebind_requested.clone();
+        let ctrl_c_triggered = Arc::new(AtomicBool::new(false));
+        let ctrl_c_triggered_sig = ctrl_c_triggered.clone();
+        let (force_abort_tx, mut force_abort_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let server_fut = axum::serve(listener, app.clone()).with_graceful_shutdown(async move {
+            tokio::select! {
+                _ = rx_ctrl_c.changed() => {
+                    ctrl_c_triggered_sig.store(true, Ordering::SeqCst);
+                }
+                res = rx_rebind.changed() => {
+                    if res.is_ok() {
+                        rebind_requested_sig.store(true, Ordering::SeqCst);
+                        // Allow the PUT /api/settings response to flush cleanly, then abort
+                        // any lingering long-lived stream connections so the port frees promptly.
+                        tokio::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                            let _ = force_abort_tx.send(());
+                        });
+                    }
+                }
+            }
+        });
+
+        tokio::select! {
+            res = server_fut => {
+                if let Err(e) = res {
+                    eprintln!("Server error: {}", e);
+                }
+            }
+            _ = &mut force_abort_rx => {}
+        }
+
+        if ctrl_c_triggered.load(Ordering::SeqCst) || *ctrl_c_rx.borrow() {
+            break;
+        }
+        if !rebind_requested.load(Ordering::SeqCst) {
+            break;
+        }
+
+        let target_host = rebind_rx.borrow_and_update().clone();
+        match bind_with_retry(&target_host, bound_port).await {
+            Ok(new_listener) => {
+                current_host = target_host;
+                current_listener = Some(new_listener);
+                {
+                    let mut net = state.network.lock().unwrap();
+                    net.listening_host = current_host.clone();
+                    net.desired_host = current_host.clone();
+                    net.switching = false;
+                    net.last_error = None;
+                }
+                print_rebind_banner(&current_host, bound_port);
+            }
+            Err(e) => {
+                let err_msg = format!("Failed to switch listen host to {}:{}: {}", target_host, bound_port, e);
+                eprintln!("{}", err_msg);
+                let prev_lan_share = is_lan_accessible(&current_host);
+                {
+                    let db = state.db.lock().unwrap();
+                    if let Ok(mut s) = db.get_settings() {
+                        s.lan_share = prev_lan_share;
+                        let _ = db.update_settings(&s);
+                    }
+                }
+                state.rebind_tx.send_replace(current_host.clone());
+                let _ = rebind_rx.borrow_and_update();
+                {
+                    let mut net = state.network.lock().unwrap();
+                    net.desired_host = current_host.clone();
+                    net.switching = false;
+                    net.last_error = Some(err_msg);
+                }
+                current_listener = Some(bind_with_retry(&current_host, bound_port).await?);
+            }
+        }
+    }
+
     Ok(())
 }
 
-async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
+async fn bind_initial_listener(
+    host: &str,
+    port: Option<u16>,
+) -> Result<(tokio::net::TcpListener, u16)> {
+    match port {
+        Some(p) => {
+            let l = tokio::net::TcpListener::bind((host, p))
+                .await
+                .map_err(|e| {
+                    anyhow::anyhow!(
+                        "Failed to bind {}:{} (port may already be in use): {}",
+                        host,
+                        p,
+                        e
+                    )
+                })?;
+            Ok((l, p))
+        }
+        None => {
+            for p in 18470u16..18500u16 {
+                if let Ok(l) = tokio::net::TcpListener::bind((host, p)).await {
+                    return Ok((l, p));
+                }
+            }
+            let l = tokio::net::TcpListener::bind((host, 0)).await?;
+            let p = l.local_addr()?.port();
+            Ok((l, p))
+        }
+    }
+}
+
+async fn bind_with_retry(host: &str, port: u16) -> Result<tokio::net::TcpListener> {
+    let mut last_err = None;
+    for delay_ms in [0u64, 30, 80, 150, 300, 500] {
+        if delay_ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+        }
+        match tokio::net::TcpListener::bind((host, port)).await {
+            Ok(l) => return Ok(l),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(anyhow::anyhow!(
+        "Failed to bind {}:{} (port may already be in use): {}",
+        host,
+        port,
+        last_err.unwrap()
+    ))
+}
+
+fn is_wildcard_host(host: &str) -> bool {
+    matches!(host, "0.0.0.0" | "::" | "[::]")
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    if host.eq_ignore_ascii_case("localhost") || host == "::1" || host == "[::1]" {
+        return true;
+    }
+    host.parse::<std::net::IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
+}
+
+fn is_lan_accessible(host: &str) -> bool {
+    is_wildcard_host(host) || !is_loopback_host(host)
+}
+
+fn format_http_url(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("http://[{}]:{}", host, port)
+    } else {
+        format!("http://{}:{}", host, port)
+    }
+}
+
+fn format_local_url(host: &str, port: u16) -> String {
+    if is_wildcard_host(host) {
+        format!("http://{}:{}", HOST_LOCAL, port)
+    } else {
+        format_http_url(host, port)
+    }
+}
+
+fn build_lan_urls(listening_host: &str, port: u16) -> Vec<String> {
+    if is_wildcard_host(listening_host) {
+        detect_lan_ipv4_addrs()
+            .into_iter()
+            .map(|ip| format!("http://{}:{}", ip, port))
+            .collect()
+    } else if !is_loopback_host(listening_host) {
+        vec![format_http_url(listening_host, port)]
+    } else {
+        Vec::new()
+    }
+}
+
+fn print_listen_banner(host: &str, port: u16) {
+    let local_url = format_local_url(host, port);
+    if is_wildcard_host(host) {
+        println!(
+            "mtag server listening on {} (bound to {}:{})",
+            local_url, host, port
+        );
+        for url in build_lan_urls(host, port) {
+            println!("  LAN: {}", url);
+        }
+    } else {
+        println!("mtag server listening on {}", local_url);
+    }
+}
+
+fn print_rebind_banner(host: &str, port: u16) {
+    let local_url = format_local_url(host, port);
+    if is_wildcard_host(host) {
+        println!(
+            "LAN sharing enabled — now listening on {} (bound to {}:{})",
+            local_url, host, port
+        );
+        for url in build_lan_urls(host, port) {
+            println!("  LAN: {}", url);
+        }
+    } else {
+        println!("LAN sharing disabled — now listening on {}", local_url);
+    }
+}
+
+fn is_rfc1918(ip: Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    a == 10 || (a == 172 && (16..=31).contains(&b)) || (a == 192 && b == 168)
+}
+
+fn is_benchmark_or_fake_ip(ip: Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    a == 198 && (b == 18 || b == 19)
+}
+
+fn is_usable_lan_ipv4(ip: Ipv4Addr) -> bool {
+    !ip.is_loopback()
+        && !ip.is_unspecified()
+        && !ip.is_link_local()
+        && !ip.is_multicast()
+        && !ip.is_broadcast()
+        && !is_benchmark_or_fake_ip(ip)
+}
+
+fn udp_probe_ipv4(target: &str) -> Option<Ipv4Addr> {
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect(target).ok()?;
+    match sock.local_addr().ok()? {
+        std::net::SocketAddr::V4(v4) => {
+            let ip = *v4.ip();
+            if is_usable_lan_ipv4(ip) {
+                Some(ip)
+            } else {
+                None
+            }
+        }
+        std::net::SocketAddr::V6(_) => None,
+    }
+}
+
+#[cfg(windows)]
+fn detect_lan_ipv4_addrs() -> Vec<Ipv4Addr> {
+    use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
+        GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH,
+    };
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+
+    const IF_OPER_STATUS_UP: i32 = 1;
+    const IF_TYPE_ETHERNET_CSMACD: u32 = 6;
+    const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
+    const IF_TYPE_IEEE80211: u32 = 71;
+
+    let primary_ip = udp_probe_ipv4("1.1.1.1:80");
+    let mut scored: Vec<(u8, Ipv4Addr)> = Vec::new();
+
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let mut buf_len: u32 = 16 * 1024;
+    let mut buf: Vec<u8> = vec![0u8; buf_len as usize];
+
+    let mut status = unsafe {
+        GetAdaptersAddresses(
+            AF_INET as u32,
+            flags,
+            std::ptr::null(),
+            buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
+            &mut buf_len,
+        )
+    };
+    if status == ERROR_BUFFER_OVERFLOW {
+        buf.resize(buf_len as usize, 0);
+        status = unsafe {
+            GetAdaptersAddresses(
+                AF_INET as u32,
+                flags,
+                std::ptr::null(),
+                buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
+                &mut buf_len,
+            )
+        };
+    }
+
+    if status == NO_ERROR {
+        let mut ptr = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+        while !ptr.is_null() {
+            let adapter = unsafe { &*ptr };
+            if adapter.OperStatus == IF_OPER_STATUS_UP
+                && adapter.IfType != IF_TYPE_SOFTWARE_LOOPBACK
+            {
+                let is_phys_lan = matches!(
+                    adapter.IfType,
+                    IF_TYPE_ETHERNET_CSMACD | IF_TYPE_IEEE80211
+                );
+                let mut uptr = adapter.FirstUnicastAddress;
+                while !uptr.is_null() {
+                    let unicast = unsafe { &*uptr };
+                    let sa = unicast.Address.lpSockaddr;
+                    if !sa.is_null() {
+                        let family = unsafe { (*sa).sa_family };
+                        if family == AF_INET {
+                            let sin = unsafe { &*(sa as *const SOCKADDR_IN) };
+                            let bytes = unsafe { sin.sin_addr.S_un.S_addr.to_ne_bytes() };
+                            let ip = Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3]);
+                            if is_usable_lan_ipv4(ip) {
+                                let prio = if Some(ip) == primary_ip && is_rfc1918(ip) {
+                                    0
+                                } else if is_phys_lan && is_rfc1918(ip) {
+                                    1
+                                } else if Some(ip) == primary_ip {
+                                    2
+                                } else if is_rfc1918(ip) {
+                                    3
+                                } else if is_phys_lan {
+                                    4
+                                } else {
+                                    5
+                                };
+                                scored.push((prio, ip));
+                            }
+                        }
+                    }
+                    uptr = unicast.Next;
+                }
+            }
+            ptr = adapter.Next;
+        }
+    }
+
+    if let Some(ip) = primary_ip {
+        let prio = if is_rfc1918(ip) { 0 } else { 2 };
+        scored.push((prio, ip));
+    }
+
+    scored.sort_by_key(|(prio, ip)| (*prio, ip.octets()));
+    let mut out = Vec::new();
+    for (_, ip) in scored {
+        if !out.contains(&ip) {
+            out.push(ip);
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn detect_lan_ipv4_addrs() -> Vec<Ipv4Addr> {
+    let mut out = Vec::new();
+    for target in ["1.1.1.1:80", "192.168.0.1:80", "10.0.0.1:80", "172.16.0.1:80"] {
+        if let Some(ip) = udp_probe_ipv4(target) {
+            if !out.contains(&ip) {
+                out.push(ip);
+            }
+        }
+    }
+    out
 }
 
 fn open_url(url: &str) -> Result<()> {
@@ -205,11 +612,71 @@ async fn api_update_settings(
     State(state): State<AppState>,
     Json(req): Json<AppSettings>,
 ) -> Response {
-    let db = state.db.lock().unwrap();
-    match db.update_settings(&req) {
-        Ok(updated) => Json(updated).into_response(),
-        Err(e) => err_response(StatusCode::BAD_REQUEST, e),
+    let updated = {
+        let db = state.db.lock().unwrap();
+        match db.update_settings(&req) {
+            Ok(s) => s,
+            Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+        }
+    };
+
+    let mut trigger_rebind = false;
+    {
+        let mut net = state.network.lock().unwrap();
+        if net.host_override.is_none() {
+            let target_host = if updated.lan_share {
+                HOST_LAN.to_string()
+            } else {
+                HOST_LOCAL.to_string()
+            };
+            if target_host != net.desired_host || target_host != net.listening_host {
+                net.desired_host = target_host.clone();
+                net.switching = true;
+                net.last_error = None;
+                let _ = state.rebind_tx.send(target_host);
+                trigger_rebind = true;
+            }
+        }
     }
+
+    let mut resp = Json(updated).into_response();
+    if trigger_rebind {
+        resp.headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    }
+    resp
+}
+
+async fn api_get_network(State(state): State<AppState>) -> Response {
+    let lan_share = {
+        let db = state.db.lock().unwrap();
+        db.get_settings().map(|s| s.lan_share).unwrap_or(false)
+    };
+    let (listening_host, port, host_override, switching, last_error) = {
+        let net = state.network.lock().unwrap();
+        (
+            net.listening_host.clone(),
+            net.port,
+            net.host_override.clone(),
+            net.switching,
+            net.last_error.clone(),
+        )
+    };
+    let lan_accessible = is_lan_accessible(&listening_host);
+    let local_url = format_local_url(&listening_host, port);
+    let lan_urls = build_lan_urls(&listening_host, port);
+    Json(NetworkStatus {
+        lan_share,
+        lan_accessible,
+        listening_host,
+        port,
+        host_override,
+        local_url,
+        lan_urls,
+        switching,
+        last_error,
+    })
+    .into_response()
 }
 
 #[derive(Serialize)]
@@ -1035,4 +1502,38 @@ fn parse_http_range(header_val: &str, file_size: u64) -> Option<(u64, u64)> {
         return None;
     }
     Some((start, end))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_classification_and_urls() {
+        assert!(is_loopback_host("127.0.0.1"));
+        assert!(is_loopback_host("localhost"));
+        assert!(is_loopback_host("::1"));
+        assert!(!is_lan_accessible("127.0.0.1"));
+        assert!(is_lan_accessible("0.0.0.0"));
+        assert!(is_lan_accessible("192.0.2.10"));
+        assert_eq!(format_local_url("0.0.0.0", 18470), "http://127.0.0.1:18470");
+        assert_eq!(format_local_url("127.0.0.1", 18470), "http://127.0.0.1:18470");
+        assert_eq!(format_local_url("::1", 18470), "http://[::1]:18470");
+        assert_eq!(
+            build_lan_urls("192.0.2.10", 18470),
+            vec!["http://192.0.2.10:18470".to_string()]
+        );
+        assert!(build_lan_urls("127.0.0.1", 18470).is_empty());
+    }
+
+    #[test]
+    fn lan_ipv4_filtering() {
+        assert!(is_usable_lan_ipv4(Ipv4Addr::new(192, 168, 1, 10)));
+        assert!(is_usable_lan_ipv4(Ipv4Addr::new(10, 0, 0, 5)));
+        assert!(is_usable_lan_ipv4(Ipv4Addr::new(172, 16, 0, 2)));
+        assert!(!is_usable_lan_ipv4(Ipv4Addr::new(127, 0, 0, 1)));
+        assert!(!is_usable_lan_ipv4(Ipv4Addr::new(169, 254, 1, 2)));
+        assert!(!is_usable_lan_ipv4(Ipv4Addr::new(198, 18, 0, 1)));
+        assert!(!is_usable_lan_ipv4(Ipv4Addr::new(0, 0, 0, 0)));
+    }
 }

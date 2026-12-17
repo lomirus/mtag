@@ -248,6 +248,8 @@ pub struct AppSettings {
     pub double_click_action: String,
     #[serde(default)]
     pub hide_filtered_tags: bool,
+    #[serde(default)]
+    pub lan_share: bool,
 }
 
 fn default_language() -> String {
@@ -264,6 +266,7 @@ impl Default for AppSettings {
             language: default_language(),
             double_click_action: default_double_click_action(),
             hide_filtered_tags: false,
+            lan_share: false,
         }
     }
 }
@@ -516,6 +519,17 @@ impl Database {
         {
             settings.hide_filtered_tags = matches!(hide_filtered.as_str(), "1" | "true");
         }
+        if let Some(lan_share) = self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'lan_share'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            settings.lan_share = matches!(lan_share.as_str(), "1" | "true");
+        }
         Ok(settings)
     }
 
@@ -546,6 +560,11 @@ impl Database {
             "INSERT INTO settings (key, value) VALUES ('hide_filtered_tags', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![if settings.hide_filtered_tags { "1" } else { "0" }],
+        )?;
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('lan_share', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![if settings.lan_share { "1" } else { "0" }],
         )?;
         self.get_settings()
     }
@@ -3167,4 +3186,49 @@ pub fn join_root_rel(root_path: &str, rel_path: &str) -> PathBuf {
         }
     }
     p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_lan_share_persists_round_trip() {
+        let mut path = std::env::temp_dir();
+        let unique = format!(
+            "mtag_test_settings_{}_{}.sqlite",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        path.push(unique);
+
+        {
+            let db = Database::open(&path).unwrap();
+            let initial = db.get_settings().unwrap();
+            assert!(!initial.lan_share);
+
+            let mut updated = initial.clone();
+            updated.lan_share = true;
+            let saved = db.update_settings(&updated).unwrap();
+            assert!(saved.lan_share);
+        }
+
+        {
+            let db = Database::open(&path).unwrap();
+            let reloaded = db.get_settings().unwrap();
+            assert!(reloaded.lan_share);
+
+            let mut disabled = reloaded;
+            disabled.lan_share = false;
+            let saved = db.update_settings(&disabled).unwrap();
+            assert!(!saved.lan_share);
+        }
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
 }

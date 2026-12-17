@@ -22,7 +22,7 @@ async fn main() -> Result<()> {
 
     match cli.command {
         Commands::Serve { host, port, open } => {
-            server::run_server(paths, &host, port, open).await?;
+            server::run_server(paths, host.as_deref(), port, open).await?;
         }
 
         Commands::Scan { path, md5, thumbs } => {
