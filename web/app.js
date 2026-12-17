@@ -43,6 +43,7 @@ const state = {
   scanRefreshTick: 0,
   lastScanRunning: false,
   browseReqId: 0,
+  dimOrderSeq: 0,
 
   navSeq: 0,
   navKey: "nav_0",
@@ -1841,22 +1842,108 @@ function getOrderedDimensionsForCurrentRoot(currentRoot) {
   return [...ordered, ...remaining];
 }
 
+function applyDimOrderLocally(order) {
+  const rankMap = new Map();
+  (order || []).forEach((dim, idx) => {
+    if (dim && dim !== "@aspect" && !rankMap.has(dim)) {
+      rankMap.set(dim, idx);
+    }
+  });
+  const cmpDim = (a, b) => {
+    if (a === b) return 0;
+    if (a === "@aspect") return -1;
+    if (b === "@aspect") return 1;
+    const ra = rankMap.has(a) ? rankMap.get(a) : Number.MAX_SAFE_INTEGER;
+    const rb = rankMap.has(b) ? rankMap.get(b) : Number.MAX_SAFE_INTEGER;
+    if (ra !== rb) return ra - rb;
+    return a < b ? -1 : 1;
+  };
+  const sortSummary = (arr) => {
+    if (!Array.isArray(arr)) return;
+    arr.sort((a, b) => {
+      const d = cmpDim(a.dimension, b.dimension);
+      if (d !== 0) return d;
+      if (b.file_count !== a.file_count) return b.file_count - a.file_count;
+      return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+    });
+  };
+  const sortBadges = (arr) => {
+    if (!Array.isArray(arr)) return;
+    arr.sort((a, b) => {
+      const d = cmpDim(a.dimension, b.dimension);
+      if (d !== 0) return d;
+      return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+    });
+  };
+
+  sortSummary(state.tags);
+  sortSummary(state.facetTags);
+  for (const f of state.folders || []) sortBadges(f.tags);
+  if (state.browseData) {
+    for (const d of state.browseData.subfolders || []) sortBadges(d.tags);
+    for (const s of state.browseData.series_cards || []) sortBadges(s.tags);
+    for (const f of state.browseData.files || []) sortBadges(f.tags);
+    if (state.browseData.current_folder) sortBadges(state.browseData.current_folder.tags);
+  }
+  if (state.selectedFile) sortBadges(state.selectedFile.tags);
+}
+
+function refreshListTagCellsInPlace() {
+  if (state.view !== "list" || !state.browseData) return;
+  const tbody = $("explorer-tbody");
+  if (!tbody) return;
+  const hiddenTagSet =
+    state.hideFilteredTags && state.tagsAll.length > 0 ? new Set(state.tagsAll) : null;
+
+  const folderTagsMap = new Map();
+  for (const d of state.browseData.subfolders || []) folderTagsMap.set(d.id, d.tags);
+  for (const s of state.browseData.series_cards || []) folderTagsMap.set(s.folder_id, s.tags);
+  const fileTagsMap = new Map();
+  for (const f of state.browseData.files || []) fileTagsMap.set(f.id, f.tags);
+
+  tbody.querySelectorAll("tr.explorer-row").forEach((row) => {
+    const cell = row.querySelector(".tags-cell");
+    if (!cell) return;
+    if (row.dataset.fileId) {
+      const tags = fileTagsMap.get(Number(row.dataset.fileId));
+      if (tags) cell.innerHTML = renderTagInlineHtml(tags, hiddenTagSet);
+    } else if (row.dataset.folderOpen) {
+      const tags = folderTagsMap.get(Number(row.dataset.folderOpen));
+      if (tags) cell.innerHTML = renderTagInlineHtml(tags, hiddenTagSet);
+    }
+  });
+}
+
 async function saveCurrentRootDimOrder(newOrder) {
   if (state.rootId == null) return;
-  const currentRoot = state.roots.find((r) => r.id === state.rootId);
+  const targetRootId = state.rootId;
+  const seq = ++state.dimOrderSeq;
+  const currentRoot = state.roots.find((r) => r.id === targetRootId);
+  const modalBody = document.querySelector("#modal-settings .modal-body");
+  const prevScroll = modalBody ? modalBody.scrollTop : 0;
+
   if (currentRoot) {
     currentRoot.dim_order = [...newOrder];
     renderSettingsDimOrder(currentRoot);
+    if (modalBody) modalBody.scrollTop = prevScroll;
   }
+
+  // Reorder already-loaded data in memory and update UI in place (zero flicker, no thumbnail reload)
+  applyDimOrderLocally(newOrder);
+  renderTagFacets();
+  refreshListTagCellsInPlace();
+  renderInspector();
+
   try {
-    await api(`/api/roots/${state.rootId}`, {
+    await api(`/api/roots/${targetRootId}`, {
       method: "PATCH",
       body: JSON.stringify({ dim_order: newOrder }),
     });
-    await refreshAll();
   } catch (err) {
-    setStatus(err.message, "error");
-    await refreshMeta();
+    if (seq === state.dimOrderSeq) {
+      setStatus(err.message, "error");
+      await refreshAll();
+    }
   }
 }
 
@@ -2810,7 +2897,7 @@ function initEvents() {
 
   $("chk-hide-filtered-tags").addEventListener("change", async (e) => {
     state.hideFilteredTags = Boolean(e.target.checked);
-    renderContentArea();
+    refreshListTagCellsInPlace();
     await saveSettingsToServer();
   });
 
