@@ -8,6 +8,7 @@ const state = {
   tagsExclude: [],
   collapseSeries: true,
   sortBy: "episode",
+  sortDir: "asc",
   view: "list", // list | grid
 
   roots: [],
@@ -102,6 +103,9 @@ function buildUrlFromState() {
   for (const tag of state.tagsAll) params.append("tag", tag);
   for (const ex of state.tagsExclude) params.append("exclude", ex);
   if (state.sortBy && state.sortBy !== "episode") params.set("sort", state.sortBy);
+  if (state.sortDir && !(state.sortBy === "episode" && state.sortDir === "asc")) {
+    params.set("dir", state.sortDir);
+  }
   if (!state.collapseSeries) params.set("collapse", "0");
   if (state.view === "grid") params.set("view", "grid");
   const qs = params.toString();
@@ -147,6 +151,7 @@ function applyStateFromUrl() {
   state.tagsAll = params.getAll("tag").filter(Boolean);
   state.tagsExclude = params.getAll("exclude").filter(Boolean);
   state.sortBy = params.get("sort") || "episode";
+  state.sortDir = params.get("dir") === "desc" ? "desc" : "asc";
   state.collapseSeries = params.get("collapse") !== "0";
   state.view = params.get("view") === "grid" ? "grid" : "list";
   state.selectedFileId = null;
@@ -154,7 +159,6 @@ function applyStateFromUrl() {
 
   // Sync topbar controls
   $("search-input").value = state.query;
-  $("sort-select").value = state.sortBy;
   $("chk-collapse-series").checked = state.collapseSeries;
   $("btn-view-list").classList.toggle("active", state.view === "list");
   $("btn-view-grid").classList.toggle("active", state.view === "grid");
@@ -219,6 +223,7 @@ async function refreshContent() {
   if (state.mode === "untagged") params.set("untagged", "1");
   if (state.collapseSeries) params.set("collapse_series", "1");
   params.set("sort_by", state.sortBy);
+  params.set("sort_dir", state.sortDir);
   for (const tag of state.tagsAll) params.append("tag", tag);
   for (const ex of state.tagsExclude) params.append("exclude", ex);
 
@@ -554,7 +559,7 @@ function renderListView(area, data) {
           </div>
         </td>
         <td class="muted">${escapeHtml(t("seriesCollection"))}</td>
-        <td class="muted">-</td>
+        <td class="muted">${s.total_duration_sec > 0 ? formatDuration(s.total_duration_sec) : "-"}</td>
         <td class="muted">${formatSize(s.total_size)}</td>
         <td>${renderTagInlineHtml(s.tags)}</td>
       </tr>
@@ -595,20 +600,45 @@ function renderListView(area, data) {
     `);
   }
 
+  const sortArrow = (col) => {
+    const active = state.sortBy === col || (col === "episode" && state.sortBy === "name");
+    if (!active) return "";
+    return `<span class="sort-arrow">${state.sortDir === "asc" ? "↑" : "↓"}</span>`;
+  };
+  const sortCls = (col) => {
+    const active = state.sortBy === col || (col === "episode" && state.sortBy === "name");
+    return `sortable${active ? " sorted" : ""}`;
+  };
+
   area.innerHTML = `
     <table class="explorer-table">
       <thead>
         <tr>
-          <th style="width:38%">${escapeHtml(t("colName"))}</th>
-          <th style="width:14%">${escapeHtml(t("colSpec"))}</th>
-          <th style="width:9%">${escapeHtml(t("colDuration"))}</th>
-          <th style="width:10%">${escapeHtml(t("colSize"))}</th>
+          <th class="${sortCls("episode")}" data-sort-col="episode" style="width:38%">${escapeHtml(t("colName"))}${sortArrow("episode")}</th>
+          <th class="${sortCls("resolution")}" data-sort-col="resolution" style="width:14%">${escapeHtml(t("colSpec"))}${sortArrow("resolution")}</th>
+          <th class="${sortCls("duration")}" data-sort-col="duration" style="width:9%">${escapeHtml(t("colDuration"))}${sortArrow("duration")}</th>
+          <th class="${sortCls("size")}" data-sort-col="size" style="width:10%">${escapeHtml(t("colSize"))}${sortArrow("size")}</th>
           <th style="width:29%">${escapeHtml(t("colTags"))}</th>
         </tr>
       </thead>
       <tbody>${rows.join("")}</tbody>
     </table>
   `;
+
+  area.querySelectorAll("th[data-sort-col]").forEach((th) => {
+    th.addEventListener("click", () => {
+      const col = th.dataset.sortCol;
+      const isSame = state.sortBy === col || (col === "episode" && state.sortBy === "name");
+      if (isSame) {
+        state.sortDir = state.sortDir === "asc" ? "desc" : "asc";
+      } else {
+        state.sortBy = col;
+        state.sortDir = col === "episode" ? "asc" : "desc";
+      }
+      syncUrl({ replace: true });
+      refreshContent();
+    });
+  });
 
   bindItemEvents(area);
 }
@@ -1407,12 +1437,6 @@ function initEvents() {
       syncUrl({ replace: true });
       refreshContent();
     }, 180);
-  });
-
-  $("sort-select").addEventListener("change", (e) => {
-    state.sortBy = e.target.value;
-    syncUrl({ replace: true });
-    refreshContent();
   });
 
   $("chk-collapse-series").addEventListener("change", (e) => {

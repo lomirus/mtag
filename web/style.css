@@ -628,6 +628,28 @@ body.resizing * {
   user-select: none;
 }
 
+.explorer-table th.sortable {
+  cursor: pointer;
+  transition: color 0.12s, background 0.12s;
+}
+
+.explorer-table th.sortable:hover {
+  color: var(--text);
+  background: var(--bg-subtle);
+}
+
+.explorer-table th.sortable.sorted {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.sort-arrow {
+  display: inline-block;
+  margin-left: 4px;
+  font-size: 10px;
+  color: var(--accent);
+}
+
 .explorer-table td {
   padding: 9px 10px;
   border-bottom: 1px solid #f2f4f7;

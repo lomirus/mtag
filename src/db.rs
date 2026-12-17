@@ -113,6 +113,7 @@ pub struct SeriesCard {
     pub rel_path: String,
     pub episode_count: usize,
     pub total_size: i64,
+    pub total_duration_sec: f64,
     pub cover_file_id: Option<i64>,
     pub tags: Vec<TagBadge>,
 }
@@ -138,6 +139,7 @@ pub struct FileFilter {
     pub untagged_only: bool,
     pub collapse_series: bool,
     pub sort_by: Option<String>,
+    pub sort_dir: Option<String>,
     pub limit: Option<usize>,
 }
 
@@ -1448,34 +1450,48 @@ impl Database {
             });
         }
 
-        // Natural sorting (handles 1-3 vs 1-11, 第2集 vs 第10集, etc.)
+        // Natural & column sorting with asc/desc support
         let sort_key = filter.sort_by.as_deref().unwrap_or("episode");
-        match sort_key {
-            "mtime" => matched_files.sort_by(|a, b| b.mtime.cmp(&a.mtime)),
-            "size" => matched_files.sort_by(|a, b| b.size.cmp(&a.size)),
-            "duration" => matched_files.sort_by(|a, b| {
-                b.duration_sec
+        let desc = match filter.sort_dir.as_deref() {
+            Some("desc") => true,
+            Some("asc") => false,
+            _ => matches!(sort_key, "mtime" | "size" | "duration" | "resolution"),
+        };
+
+        matched_files.sort_by(|a, b| {
+            let ord = match sort_key {
+                "mtime" => a.mtime.cmp(&b.mtime),
+                "size" => a.size.cmp(&b.size),
+                "duration" => a
+                    .duration_sec
                     .unwrap_or(0.0)
-                    .partial_cmp(&a.duration_sec.unwrap_or(0.0))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            }),
-            "name" => matched_files.sort_by(|a, b| natural_cmp(&a.filename, &b.filename)),
-            _ => matched_files.sort_by(|a, b| {
-                let ea = extract_episode_num_in_folder(&a.filename, Some(&a.folder_name))
-                    .or(a.episode_num);
-                let eb = extract_episode_num_in_folder(&b.filename, Some(&b.folder_name))
-                    .or(b.episode_num);
-                match (ea, eb) {
-                    (Some(va), Some(vb)) => va
-                        .partial_cmp(&vb)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| natural_cmp(&a.filename, &b.filename)),
-                    (Some(_), None) => std::cmp::Ordering::Less,
-                    (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (None, None) => natural_cmp(&a.filename, &b.filename),
+                    .partial_cmp(&b.duration_sec.unwrap_or(0.0))
+                    .unwrap_or(std::cmp::Ordering::Equal),
+                "resolution" => {
+                    let pa = a.width.unwrap_or(0) * a.height.unwrap_or(0);
+                    let pb = b.width.unwrap_or(0) * b.height.unwrap_or(0);
+                    pa.cmp(&pb)
+                        .then_with(|| natural_cmp(&a.filename, &b.filename))
                 }
-            }),
-        }
+                "name" => natural_cmp(&a.filename, &b.filename),
+                _ => {
+                    let ea = extract_episode_num_in_folder(&a.filename, Some(&a.folder_name))
+                        .or(a.episode_num);
+                    let eb = extract_episode_num_in_folder(&b.filename, Some(&b.folder_name))
+                        .or(b.episode_num);
+                    match (ea, eb) {
+                        (Some(va), Some(vb)) => va
+                            .partial_cmp(&vb)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                            .then_with(|| natural_cmp(&a.filename, &b.filename)),
+                        (Some(_), None) => std::cmp::Ordering::Less,
+                        (None, Some(_)) => std::cmp::Ordering::Greater,
+                        (None, None) => natural_cmp(&a.filename, &b.filename),
+                    }
+                }
+            };
+            if desc { ord.reverse() } else { ord }
+        });
 
         // 剧集折叠：当处于非单剧集内部浏览且开启 collapse_series 时，把 is_series 文件夹里的文件折叠为剧集卡片
         let current_is_series = filter
@@ -1507,6 +1523,7 @@ impl Database {
                 if let Some(folder) = ctx.folders_map.get(&sfid) {
                     let cover_file_id = eps.iter().find(|e| e.has_thumb).or_else(|| eps.first()).map(|e| e.id);
                     let total_size = eps.iter().map(|e| e.size).sum();
+                    let total_duration_sec = eps.iter().filter_map(|e| e.duration_sec).sum();
                     // Union folder's own tags with tags present on its episodes (for mixed-tag series)
                     let mut tag_seen: HashSet<i64> = HashSet::new();
                     let mut combined_tags: Vec<TagBadge> = Vec::new();
@@ -1530,12 +1547,23 @@ impl Database {
                         rel_path: folder.rel_path.clone(),
                         episode_count: eps.len(),
                         total_size,
+                        total_duration_sec,
                         cover_file_id,
                         tags: combined_tags,
                     });
                 }
             }
-            series_cards.sort_by(|a, b| natural_cmp(&a.name, &b.name));
+            series_cards.sort_by(|a, b| {
+                let ord = match sort_key {
+                    "size" => a.total_size.cmp(&b.total_size),
+                    "duration" => a
+                        .total_duration_sec
+                        .partial_cmp(&b.total_duration_sec)
+                        .unwrap_or(std::cmp::Ordering::Equal),
+                    _ => natural_cmp(&a.name, &b.name),
+                };
+                if desc { ord.reverse() } else { ord }
+            });
             final_files = standalone;
         } else {
             final_files = matched_files;
@@ -1621,7 +1649,14 @@ impl Database {
                         });
                     }
                 }
-                subfolders.sort_by(|a, b| natural_cmp(&a.name, &b.name));
+                subfolders.sort_by(|a, b| {
+                    let ord = natural_cmp(&a.name, &b.name);
+                    if desc && matches!(sort_key, "name" | "episode") {
+                        ord.reverse()
+                    } else {
+                        ord
+                    }
+                });
             }
         }
 

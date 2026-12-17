@@ -596,6 +596,11 @@ fn parse_browse_query(raw: &str) -> FileFilter {
                     filter.sort_by = Some(val);
                 }
             }
+            "sort_dir" => {
+                if val == "asc" || val == "desc" {
+                    filter.sort_dir = Some(val);
+                }
+            }
             "limit" => filter.limit = val.parse().ok(),
             _ => {}
         }
