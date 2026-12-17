@@ -221,6 +221,8 @@ pub struct FileFilter {
     pub query: Option<String>,
     pub tags_all: Vec<String>,
     pub tags_exclude: Vec<String>,
+    #[serde(default)]
+    pub missing_dims: Vec<String>,
     pub untagged_only: bool,
     pub collapse_series: bool,
     pub sort_by: Option<String>,
@@ -1929,6 +1931,37 @@ impl Database {
             .filter_map(|ex| ctx.full_to_tag_id.get(ex).copied())
             .collect();
 
+        // Dimensions that matched files must NOT have any tag in
+        let missing_dim_names: HashSet<String> = filter
+            .missing_dims
+            .iter()
+            .map(|d| d.trim())
+            .filter(|d| !d.is_empty())
+            .map(|d| {
+                let dl = d.to_ascii_lowercase();
+                if dl == AUTO_ASPECT_DIM
+                    || (auto_aspect_active && matches!(dl.as_str(), "aspect" | "画幅" | "畫幅"))
+                {
+                    AUTO_ASPECT_DIM.to_string()
+                } else {
+                    d.to_string()
+                }
+            })
+            .collect();
+        let mut excluded_dim_tag_ids: HashSet<i64> = HashSet::new();
+        if !missing_dim_names.is_empty() {
+            for (&tid, (dim, _, _)) in &ctx.tags_map {
+                if missing_dim_names.contains(dim) {
+                    excluded_dim_tag_ids.insert(tid);
+                }
+            }
+            if missing_dim_names.contains(AUTO_ASPECT_DIM) {
+                excluded_dim_tag_ids.insert(ASPECT_ID_LANDSCAPE);
+                excluded_dim_tag_ids.insert(ASPECT_ID_PORTRAIT);
+                excluded_dim_tag_ids.insert(ASPECT_ID_SQUARE);
+            }
+        }
+
         let query_lower = filter
             .query
             .as_deref()
@@ -2029,6 +2062,11 @@ impl Database {
                 }
                 if !excluded_tag_ids.is_empty()
                     && excluded_tag_ids.iter().any(|ex| tag_buf.contains(ex))
+                {
+                    continue;
+                }
+                if !excluded_dim_tag_ids.is_empty()
+                    && tag_buf.iter().any(|tid| excluded_dim_tag_ids.contains(tid))
                 {
                     continue;
                 }
@@ -2321,6 +2359,7 @@ impl Database {
         let has_active_filter = query_lower.is_some()
             || !required_tags.is_empty()
             || !excluded_tags.is_empty()
+            || !missing_dim_names.is_empty()
             || filter.untagged_only;
 
         let mut subfolders = Vec::new();

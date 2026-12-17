@@ -735,6 +735,11 @@ fn parse_browse_query(raw: &str) -> FileFilter {
                     filter.tags_exclude.push(val);
                 }
             }
+            "missing_dim" => {
+                if !val.trim().is_empty() {
+                    filter.missing_dims.push(val);
+                }
+            }
             "untagged" => filter.untagged_only = val == "1" || val.eq_ignore_ascii_case("true"),
             "collapse_series" => {
                 filter.collapse_series = val == "1" || val.eq_ignore_ascii_case("true")

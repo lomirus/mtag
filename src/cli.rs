@@ -34,6 +34,7 @@ JSON OUTPUT SCHEMA (`mtag --json list ...`):
 EXAMPLES:
   mtag --json list --untagged --limit 20
   mtag list --tag genre:scifi --tag actor:Alice --exclude status:archived
+  mtag list --root 1 --missing-dim genre --collapse-series
   mtag --json list --collapse-series --sort name";
 
 const FOLDERS_AFTER_LONG_HELP: &str = "\
@@ -268,6 +269,9 @@ pub enum Commands {
         /// Excluded tag in dimension:name format (repeatable, NOT logic)
         #[arg(short = 'x', long = "exclude")]
         exclude: Vec<String>,
+        /// Only show files missing any tag in this dimension (repeatable, AND logic)
+        #[arg(long = "missing-dim")]
+        missing_dims: Vec<String>,
         /// Only show files without any effective tags (useful for AI pipelines)
         #[arg(long)]
         untagged: bool,
