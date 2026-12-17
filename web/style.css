@@ -681,6 +681,8 @@ body.resizing * {
 
 .explorer-row {
   cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
   transition: background 0.08s;
 }
 
@@ -785,6 +787,8 @@ body.resizing * {
   background: var(--bg);
   overflow: hidden;
   cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
   transition: border-color 0.12s, background 0.12s;
   display: flex;
   flex-direction: column;
@@ -810,6 +814,11 @@ body.resizing * {
   justify-content: center;
   border-bottom: 1px solid var(--border);
   overflow: hidden;
+}
+
+.grid-thumb-wrap img,
+.row-thumb {
+  -webkit-user-drag: none;
 }
 
 .grid-thumb-wrap img {
