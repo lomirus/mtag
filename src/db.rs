@@ -456,13 +456,23 @@ impl Database {
         Ok(())
     }
 
-    /// 扫描前先将某根目录下的现有文件标记为 missing=1，扫到的再恢复为 0
-    pub fn mark_root_files_missing(&self, root_id: i64) -> Result<()> {
-        self.conn.execute(
-            "UPDATE files SET missing = 1 WHERE root_id = ?1",
-            params![root_id],
-        )?;
-        Ok(())
+    /// Only called after a full, non-cancelled scan completes: mark unseen files in this root as missing
+    pub fn mark_unseen_files_missing(&self, root_id: i64, seen_ids: &HashSet<i64>) -> Result<usize> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM files WHERE root_id = ?1 AND missing = 0")?;
+        let existing_ids: Vec<i64> = stmt
+            .query_map(params![root_id], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut marked = 0usize;
+        for id in existing_ids {
+            if !seen_ids.contains(&id) {
+                self.conn
+                    .execute("UPDATE files SET missing = 1 WHERE id = ?1", params![id])?;
+                marked += 1;
+            }
+        }
+        Ok(marked)
     }
 
     /// 检查已有文件是否未变动（size + mtime 一致），若一致直接恢复 missing=0 返回文件 ID
@@ -494,7 +504,7 @@ impl Database {
         Ok(None)
     }
 
-    /// 如果发现某 missing=1 的旧记录和当前新文件 MD5 & size 一致，迁移旧记录路径以保留所有标签！
+    /// If an existing record with the same MD5 + size no longer exists at its old path, relocate it to preserve all tags
     pub fn try_relocate_by_md5(
         &self,
         md5: &str,
@@ -506,15 +516,28 @@ impl Database {
         new_mtime: i64,
         new_episode: Option<f64>,
     ) -> Result<Option<i64>> {
-        let candidate: Option<i64> = self
-            .conn
-            .query_row(
-                "SELECT id FROM files WHERE missing = 1 AND md5 = ?1 AND size = ?2 LIMIT 1",
-                params![md5, size],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if let Some(old_id) = candidate {
+        let mut stmt = self.conn.prepare(
+            "SELECT f.id, r.path, f.rel_path, f.missing
+             FROM files f
+             JOIN roots r ON r.id = f.root_id
+             WHERE f.md5 = ?1 AND f.size = ?2
+             ORDER BY f.missing DESC",
+        )?;
+        let candidates: Vec<(i64, String, String, i64)> = stmt
+            .query_map(params![md5, size], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        let mut chosen_id = None;
+        for (id, root_path, rel_path, missing) in candidates {
+            if missing != 0 || !join_root_rel(&root_path, &rel_path).exists() {
+                chosen_id = Some(id);
+                break;
+            }
+        }
+
+        if let Some(old_id) = chosen_id {
             let ts = now_ts();
             self.conn.execute(
                 "UPDATE files
@@ -779,6 +802,21 @@ impl Database {
             )
             .optional()?;
         Ok(row.map(|(root, rel)| join_root_rel(&root, &rel)))
+    }
+
+    pub fn get_file_thumb_info(&self, file_id: i64) -> Result<Option<(PathBuf, String, Option<f64>)>> {
+        let row: Option<(String, String, String, Option<f64>)> = self
+            .conn
+            .query_row(
+                "SELECT r.path, f.rel_path, f.media_type, f.duration_sec
+                 FROM files f
+                 JOIN roots r ON r.id = f.root_id
+                 WHERE f.id = ?1",
+                params![file_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        Ok(row.map(|(root, rel, mt, dur)| (join_root_rel(&root, &rel), mt, dur)))
     }
 
     pub fn get_folder_abs_path(&self, folder_id: i64) -> Result<Option<PathBuf>> {

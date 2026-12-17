@@ -1,7 +1,8 @@
 use crate::config::AppPaths;
 use crate::db::{AppSettings, Database, FileFilter};
+use crate::media::generate_video_thumbnail;
 use crate::opener::{open_with_system, reveal_in_explorer};
-use crate::scanner::{ScanOptions, scan_directory};
+use crate::scanner::{ScanOptions, ScanStatus, scan_directory};
 use anyhow::Result;
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, RawQuery, State};
@@ -12,8 +13,10 @@ use axum::{Json, Router};
 use rust_embed::Embed;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::sync::Semaphore;
 use tokio_util::io::ReaderStream;
 
 #[derive(Embed)]
@@ -24,6 +27,9 @@ struct WebAssets;
 struct AppState {
     db: Arc<Mutex<Database>>,
     paths: AppPaths,
+    scan_status: Arc<Mutex<ScanStatus>>,
+    scan_cancel: Arc<AtomicBool>,
+    thumb_sem: Arc<Semaphore>,
 }
 
 #[derive(Serialize)]
@@ -46,15 +52,20 @@ pub async fn run_server(
     let state = AppState {
         db: Arc::new(Mutex::new(db)),
         paths,
+        scan_status: Arc::new(Mutex::new(ScanStatus::default())),
+        scan_cancel: Arc::new(AtomicBool::new(false)),
+        thumb_sem: Arc::new(Semaphore::new(2)),
     };
 
     let app = Router::new()
-        // Settings & stats & roots
+        // Settings & stats & roots & background scan
         .route("/api/settings", get(api_get_settings).put(api_update_settings))
         .route("/api/system/dirs", get(api_list_system_dirs))
         .route("/api/stats", get(api_stats))
         .route("/api/roots", get(api_list_roots))
         .route("/api/roots/scan", post(api_scan_root))
+        .route("/api/scan/status", get(api_scan_status))
+        .route("/api/scan/cancel", post(api_scan_cancel))
         .route("/api/roots/{id}", delete(api_delete_root))
         // 文件夹树 & 剧集 & 文件夹标签
         .route("/api/folders", get(api_list_folders))
@@ -329,17 +340,35 @@ async fn api_list_roots(State(state): State<AppState>) -> Response {
 struct ScanRequest {
     path: Option<String>,
     root_id: Option<i64>,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     compute_md5: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     generate_thumbs: bool,
 }
 
-fn default_true() -> bool {
-    true
+async fn api_scan_status(State(state): State<AppState>) -> Response {
+    let st = state.scan_status.lock().unwrap().clone();
+    Json(st).into_response()
+}
+
+async fn api_scan_cancel(State(state): State<AppState>) -> Response {
+    state.scan_cancel.store(true, Ordering::Relaxed);
+    let mut st = state.scan_status.lock().unwrap();
+    if st.running {
+        st.cancelling = true;
+    }
+    Json(st.clone()).into_response()
 }
 
 async fn api_scan_root(State(state): State<AppState>, Json(req): Json<ScanRequest>) -> Response {
+    // Reject concurrent scan jobs cleanly
+    {
+        let st = state.scan_status.lock().unwrap();
+        if st.running {
+            return err_response(StatusCode::CONFLICT, "A scan is already in progress");
+        }
+    }
+
     let opts = ScanOptions {
         compute_md5: req.compute_md5,
         generate_thumbs: req.generate_thumbs,
@@ -348,7 +377,11 @@ async fn api_scan_root(State(state): State<AppState>, Json(req): Json<ScanReques
     let targets: Vec<PathBuf> = {
         let db = state.db.lock().unwrap();
         if let Some(p) = req.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            vec![PathBuf::from(p)]
+            let pb = PathBuf::from(p);
+            if !pb.is_dir() {
+                return err_response(StatusCode::BAD_REQUEST, format!("Directory does not exist: {}", p));
+            }
+            vec![pb]
         } else if let Some(rid) = req.root_id {
             match db.get_root(rid) {
                 Ok(Some(r)) => vec![PathBuf::from(r.path)],
@@ -367,24 +400,57 @@ async fn api_scan_root(State(state): State<AppState>, Json(req): Json<ScanReques
         return err_response(StatusCode::BAD_REQUEST, "Please provide a directory path to scan");
     }
 
+    state.scan_cancel.store(false, Ordering::Relaxed);
+    let initial_status = {
+        let mut st = state.scan_status.lock().unwrap();
+        *st = ScanStatus {
+            running: true,
+            ..Default::default()
+        };
+        st.clone()
+    };
+
     let db_arc = state.db.clone();
     let thumbs_dir = state.paths.thumbs_dir.clone();
-    let result = tokio::task::spawn_blocking(move || -> Result<Vec<_>> {
-        let db = db_arc.lock().unwrap();
-        let mut reports = Vec::new();
-        for dir in targets {
-            let rep = scan_directory(&db, &dir, &thumbs_dir, opts)?;
-            reports.push(rep);
-        }
-        Ok(reports)
-    })
-    .await;
+    let cancel_arc = state.scan_cancel.clone();
+    let status_arc = state.scan_status.clone();
 
-    match result {
-        Ok(Ok(reports)) => Json(reports).into_response(),
-        Ok(Err(e)) => err_response(StatusCode::BAD_REQUEST, e),
-        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
-    }
+    tokio::task::spawn_blocking(move || {
+        for dir in targets {
+            if cancel_arc.load(Ordering::Relaxed) {
+                let mut st = status_arc.lock().unwrap();
+                st.cancelled = true;
+                break;
+            }
+            match scan_directory(
+                &db_arc,
+                &dir,
+                &thumbs_dir,
+                opts,
+                &cancel_arc,
+                Some(&status_arc),
+            ) {
+                Ok(rep) => {
+                    if rep.cancelled {
+                        let mut st = status_arc.lock().unwrap();
+                        st.cancelled = true;
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let mut st = status_arc.lock().unwrap();
+                    st.error = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+        let mut st = status_arc.lock().unwrap();
+        st.running = false;
+        st.cancelling = false;
+        st.current_file.clear();
+    });
+
+    (StatusCode::ACCEPTED, Json(initial_status)).into_response()
 }
 
 async fn api_delete_root(State(state): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
@@ -636,17 +702,71 @@ async fn api_reveal_folder(State(state): State<AppState>, AxumPath(id): AxumPath
 
 async fn api_thumb(State(state): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
     let thumb = state.paths.thumbs_dir.join(format!("{}.jpg", id));
-    match tokio::fs::read(&thumb).await {
-        Ok(bytes) => (
+    if let Ok(bytes) = tokio::fs::read(&thumb).await {
+        return (
             [
                 (header::CONTENT_TYPE, "image/jpeg"),
                 (header::CACHE_CONTROL, "public, max-age=86400"),
             ],
             bytes,
         )
-            .into_response(),
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
+            .into_response();
     }
+
+    // Lazy on-demand thumbnail generation (rate-limited by semaphore)
+    let info = {
+        let db = state.db.lock().unwrap();
+        db.get_file_thumb_info(id).ok().flatten()
+    };
+    let Some((abs_path, media_type, duration_sec)) = info else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+
+    if media_type == "image" {
+        if let Ok(bytes) = tokio::fs::read(&abs_path).await {
+            let mime = mime_guess::from_path(&abs_path)
+                .first_or_octet_stream()
+                .to_string();
+            return (
+                [
+                    (header::CONTENT_TYPE, mime),
+                    (header::CACHE_CONTROL, "public, max-age=86400".to_string()),
+                ],
+                bytes,
+            )
+                .into_response();
+        }
+        return StatusCode::NOT_FOUND.into_response();
+    }
+
+    if media_type != "video" {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+
+    let Ok(_permit) = state.thumb_sem.acquire().await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+
+    let thumb_clone = thumb.clone();
+    let generated = tokio::task::spawn_blocking(move || {
+        generate_video_thumbnail(&abs_path, &thumb_clone, duration_sec)
+    })
+    .await
+    .unwrap_or(false);
+
+    if generated {
+        if let Ok(bytes) = tokio::fs::read(&thumb).await {
+            return (
+                [
+                    (header::CONTENT_TYPE, "image/jpeg"),
+                    (header::CACHE_CONTROL, "public, max-age=86400"),
+                ],
+                bytes,
+            )
+                .into_response();
+        }
+    }
+    StatusCode::NOT_FOUND.into_response()
 }
 
 /// 支持 HTTP Range 断点续传的只读流式媒体播放接口（可直接拖动视频进度条）

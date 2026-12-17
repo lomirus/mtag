@@ -25,6 +25,10 @@ const state = {
   dirBrowserCurrent: "",
   dirBrowserParent: null,
   dirBrowserReqId: 0,
+
+  scanPollTimer: null,
+  scanRefreshTick: 0,
+  lastScanRunning: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -484,9 +488,10 @@ function renderListView(area, data) {
 
   for (const f of data.files) {
     const selected = state.selectedFileId === f.id;
-    const icon = f.has_thumb
+    const canThumb = f.has_thumb || f.media_type === "video" || f.media_type === "image";
+    const icon = canThumb
       ? `<img class="row-thumb" src="/api/thumbs/${f.id}" alt="" loading="lazy" />`
-      : `<span class="row-icon">${f.media_type === "audio" ? "♪" : f.media_type === "image" ? "🖼" : "▶"}</span>`;
+      : `<span class="row-icon">${f.media_type === "audio" ? "♪" : "▶"}</span>`;
     const dim =
       f.width && f.height
         ? `${f.width}×${f.height}`
@@ -574,9 +579,10 @@ function renderGridView(area, data) {
   if (data.files.length) {
     const cards = data.files.map((f) => {
       const selected = state.selectedFileId === f.id;
-      const thumb = f.has_thumb
+      const canThumb = f.has_thumb || f.media_type === "video" || f.media_type === "image";
+      const thumb = canThumb
         ? `<img src="/api/thumbs/${f.id}" alt="" loading="lazy" />`
-        : `<span class="thumb-placeholder">${f.media_type === "audio" ? "♪" : f.media_type === "image" ? "🖼" : "▶"}</span>`;
+        : `<span class="thumb-placeholder">${f.media_type === "audio" ? "♪" : "▶"}</span>`;
       const corner = f.duration_sec
         ? formatDuration(f.duration_sec)
         : f.ext
@@ -630,7 +636,8 @@ function renderInspector() {
 
   if (state.selectedFile) {
     const f = state.selectedFile;
-    const preview = f.has_thumb
+    const canThumb = f.has_thumb || f.media_type === "video" || f.media_type === "image";
+    const preview = canThumb
       ? `<img src="/api/thumbs/${f.id}" alt="" />`
       : `<span class="thumb-placeholder">${f.media_type === "audio" ? "♪" : "▶"}</span>`;
     const tagPills = f.tags.length
@@ -1025,36 +1032,121 @@ async function runScanFromModal() {
   }
   const btn = $("btn-confirm-scan");
   btn.disabled = true;
-  btn.textContent = t("scanning");
   $("scan-modal-msg").textContent = "";
   try {
-    const reports = await api("/api/roots/scan", {
+    await api("/api/roots/scan", {
       method: "POST",
       body: JSON.stringify({
         path,
         compute_md5: $("chk-scan-md5").checked,
-        generate_thumbs: $("chk-scan-thumbs").checked,
+        generate_thumbs: false,
       }),
     });
     closeScanModal();
     $("input-scan-path").value = "";
-    await refreshAll();
-    const r = reports[0];
-    if (r) {
-      setStatus(
-        t("statusScanDone", {
-          added: r.added,
-          relocated: r.relocated,
-          unchanged: r.unchanged,
-        })
-      );
-    }
+    startScanPolling();
   } catch (err) {
     $("scan-modal-msg").textContent = err.message;
   } finally {
     btn.disabled = false;
-    btn.textContent = t("startScan");
   }
+}
+
+function updateScanBanner(st) {
+  const banner = $("scan-banner");
+  const textEl = $("scan-banner-text");
+  const fillEl = $("scan-progress-fill");
+  const cancelBtn = $("btn-cancel-running-scan");
+
+  if (!st.running) {
+    banner.classList.add("hidden");
+    fillEl.style.width = "0%";
+    cancelBtn.disabled = false;
+    return;
+  }
+
+  banner.classList.remove("hidden");
+  cancelBtn.disabled = Boolean(st.cancelling);
+
+  if (st.cancelling) {
+    textEl.textContent = t("statusScanCancelling");
+  } else if (st.total > 0) {
+    const pct = Math.min(100, Math.round((st.processed / st.total) * 100));
+    fillEl.style.width = `${pct}%`;
+    textEl.textContent = t("statusScanProgress", {
+      processed: st.processed,
+      total: st.total,
+      file: st.current_file || "",
+    });
+  } else {
+    fillEl.style.width = "12%";
+    textEl.textContent = t("statusScanDiscovering");
+  }
+}
+
+async function pollScanStatusOnce() {
+  try {
+    const st = await api("/api/scan/status");
+    updateScanBanner(st);
+
+    if (st.running) {
+      state.lastScanRunning = true;
+      state.scanRefreshTick += 1;
+      // 边扫边每 2.4 秒刷新一次视图，无需干等全部完成
+      if (state.scanRefreshTick % 4 === 0) {
+        refreshAll().catch(() => {});
+      }
+      return true;
+    }
+
+    if (state.lastScanRunning) {
+      state.lastScanRunning = false;
+      await refreshAll();
+      if (st.error) {
+        setStatus(t("statusRescanFailed", { err: st.error }));
+      } else if (st.cancelled) {
+        setStatus(
+          t("statusScanCancelled", {
+            processed: st.processed,
+            total: st.total,
+            added: st.added,
+          })
+        );
+      } else {
+        setStatus(
+          t("statusScanDone", {
+            added: st.added,
+            relocated: st.relocated,
+            unchanged: st.unchanged,
+          })
+        );
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function startScanPolling() {
+  if (state.scanPollTimer) clearInterval(state.scanPollTimer);
+  state.scanRefreshTick = 0;
+  pollScanStatusOnce();
+  state.scanPollTimer = setInterval(async () => {
+    const stillRunning = await pollScanStatusOnce();
+    if (!stillRunning && state.scanPollTimer) {
+      clearInterval(state.scanPollTimer);
+      state.scanPollTimer = null;
+    }
+  }, 600);
+}
+
+async function cancelRunningScan() {
+  $("btn-cancel-running-scan").disabled = true;
+  try {
+    const st = await api("/api/scan/cancel", { method: "POST" });
+    updateScanBanner(st);
+  } catch {}
 }
 
 // --- Player modal ---
@@ -1173,6 +1265,8 @@ function initEvents() {
     } catch {}
   });
 
+  $("btn-cancel-running-scan").addEventListener("click", cancelRunningScan);
+
   $("btn-rescan").addEventListener("click", async () => {
     if (!state.folders.length) {
       openScanModal();
@@ -1180,14 +1274,11 @@ function initEvents() {
     }
     setStatus(t("statusRescanning"));
     try {
-      const reports = await api("/api/roots/scan", {
+      await api("/api/roots/scan", {
         method: "POST",
-        body: JSON.stringify({ compute_md5: true, generate_thumbs: true }),
+        body: JSON.stringify({ compute_md5: false, generate_thumbs: false }),
       });
-      await refreshAll();
-      const added = reports.reduce((s, r) => s + r.added, 0);
-      const relocated = reports.reduce((s, r) => s + r.relocated, 0);
-      setStatus(t("statusRescanDone", { added, relocated }));
+      startScanPolling();
     } catch (err) {
       setStatus(t("statusRescanFailed", { err: err.message }));
     }
@@ -1217,4 +1308,5 @@ syncLanguageSelect();
 initEvents();
 loadSettings()
   .then(() => refreshAll())
+  .then(() => startScanPolling())
   .catch((err) => setStatus(t("statusInitFailed", { err: err.message })));

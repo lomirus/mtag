@@ -1,12 +1,15 @@
 use crate::config::{normalize_abs_path, normalize_rel_path};
 use crate::db::{Database, UpsertFileInput};
 use crate::media::{
-    classify_media_type, compute_md5, extract_episode_num, generate_video_thumbnail, probe_media,
+    classify_media_type, compute_md5_cancellable, extract_episode_num, generate_video_thumbnail,
+    probe_media,
 };
 use anyhow::Result;
 use serde::Serialize;
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
 use walkdir::WalkDir;
 
@@ -19,8 +22,8 @@ pub struct ScanOptions {
 impl Default for ScanOptions {
     fn default() -> Self {
         Self {
-            compute_md5: true,
-            generate_thumbs: true,
+            compute_md5: false,
+            generate_thumbs: false,
         }
     }
 }
@@ -30,36 +33,73 @@ pub struct ScanReport {
     pub root_id: i64,
     pub root_path: String,
     pub added: usize,
-    pub updated: usize,
     pub relocated: usize,
     pub unchanged: usize,
     pub pruned_folders: usize,
+    pub cancelled: bool,
 }
 
-/// 对指定目录执行增量、只读扫描，绝不修改原文件或在原目录写入任何文件
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ScanStatus {
+    pub running: bool,
+    pub cancelling: bool,
+    pub cancelled: bool,
+    pub total: usize,
+    pub processed: usize,
+    pub current_file: String,
+    pub added: usize,
+    pub relocated: usize,
+    pub unchanged: usize,
+    pub error: Option<String>,
+}
+
+struct DiscoveredFile {
+    abs_path: PathBuf,
+    rel_path_buf: PathBuf,
+    ext: String,
+    media_type: &'static str,
+    size: i64,
+    mtime: i64,
+}
+
+/// Read-only, incremental, cancellable directory scanner.
+/// Releases the database mutex during disk I/O (ffprobe/MD5/thumbnails) so the UI stays responsive.
 pub fn scan_directory(
-    db: &Database,
+    db_mutex: &Mutex<Database>,
     root_dir: &Path,
     thumbs_dir: &Path,
     opts: ScanOptions,
+    cancel: &AtomicBool,
+    progress: Option<&Mutex<ScanStatus>>,
 ) -> Result<ScanReport> {
     let abs_root = normalize_abs_path(root_dir)?;
-    let root = db.add_or_get_root(&abs_root, None)?;
     let root_path = Path::new(&abs_root);
 
-    db.mark_root_files_missing(root.id)?;
+    let (root_id, root_folder_id) = {
+        let db = db_mutex.lock().unwrap();
+        let root = db.add_or_get_root(&abs_root, None)?;
+        let rfid = db.ensure_folder(root.id, None, "", &root.name)?;
+        (root.id, rfid)
+    };
 
     let mut folder_cache: HashMap<String, i64> = HashMap::new();
-    let root_folder_id = db.ensure_folder(root.id, None, "", &root.name)?;
     folder_cache.insert(String::new(), root_folder_id);
 
     let mut report = ScanReport {
-        root_id: root.id,
+        root_id,
         root_path: abs_root.clone(),
         ..Default::default()
     };
 
+    // Phase 1: fast directory walk to register folder structure & count total media files
+    let mut discovered_dirs: Vec<PathBuf> = Vec::new();
+    let mut discovered_files: Vec<DiscoveredFile> = Vec::new();
+
     for entry in WalkDir::new(root_path).follow_links(false).into_iter() {
+        if cancel.load(Ordering::Relaxed) {
+            report.cancelled = true;
+            return Ok(report);
+        }
         let Ok(entry) = entry else {
             continue;
         };
@@ -67,16 +107,18 @@ pub fn scan_directory(
         if path == root_path {
             continue;
         }
-        // 跳过常见的隐藏系统目录（如 .git / .TagStudio / .ts / $RECYCLE.BIN）
         if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-            if name.starts_with('.') || name.eq_ignore_ascii_case("$RECYCLE.BIN") || name.eq_ignore_ascii_case("System Volume Information") {
+            if name.starts_with('.')
+                || name.eq_ignore_ascii_case("$RECYCLE.BIN")
+                || name.eq_ignore_ascii_case("System Volume Information")
+            {
                 continue;
             }
         }
 
         if entry.file_type().is_dir() {
             if let Ok(rel) = path.strip_prefix(root_path) {
-                let _ = ensure_folder_chain(db, root.id, rel, &mut folder_cache);
+                discovered_dirs.push(rel.to_path_buf());
             }
             continue;
         }
@@ -97,10 +139,6 @@ pub fn scan_directory(
         let Ok(rel_path_buf) = path.strip_prefix(root_path) else {
             continue;
         };
-        let rel_path = normalize_rel_path(rel_path_buf);
-        let parent_rel = rel_path_buf.parent().unwrap_or_else(|| Path::new(""));
-        let folder_id = ensure_folder_chain(db, root.id, parent_rel, &mut folder_cache)?;
-
         let Ok(fs_meta) = entry.metadata() else {
             continue;
         };
@@ -112,70 +150,155 @@ pub fn scan_directory(
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
 
-        // 增量检查：大小与修改时间未变则跳过 ffprobe 与重复哈希
-        if let Some((existing_id, existing_md5)) =
-            db.touch_unchanged_file(root.id, folder_id, &rel_path, size, mtime)?
-        {
-            if opts.compute_md5 && existing_md5.is_none() {
-                if let Ok(hash) = compute_md5(path) {
-                    let _ = db.update_file_md5(existing_id, &hash);
-                }
-            }
-            if opts.generate_thumbs && media_type == "video" {
-                let thumb_path = thumbs_dir.join(format!("{}.jpg", existing_id));
-                if !thumb_path.exists() {
-                    let _ = generate_video_thumbnail(path, &thumb_path, None);
-                }
-            }
-            report.unchanged += 1;
-            continue;
+        discovered_files.push(DiscoveredFile {
+            abs_path: path.to_path_buf(),
+            rel_path_buf: rel_path_buf.to_path_buf(),
+            ext,
+            media_type,
+            size,
+            mtime,
+        });
+    }
+
+    // Batch-register discovered directories in a short lock
+    {
+        let db = db_mutex.lock().unwrap();
+        for rel_dir in &discovered_dirs {
+            let _ = ensure_folder_chain(&db, root_id, rel_dir, &mut folder_cache);
+        }
+    }
+
+    if let Some(p) = progress {
+        let mut st = p.lock().unwrap();
+        st.total += discovered_files.len();
+    }
+
+    let mut seen_ids: HashSet<i64> = HashSet::with_capacity(discovered_files.len());
+
+    // Phase 2: process each file without holding DB lock during heavy I/O
+    for item in discovered_files {
+        if cancel.load(Ordering::Relaxed) {
+            report.cancelled = true;
+            break;
         }
 
-        let filename = path
+        let rel_path = normalize_rel_path(&item.rel_path_buf);
+        let parent_rel = item
+            .rel_path_buf
+            .parent()
+            .unwrap_or_else(|| Path::new(""));
+        let filename = item
+            .abs_path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| rel_path.clone());
+
+        if let Some(p) = progress {
+            let mut st = p.lock().unwrap();
+            st.current_file = filename.clone();
+        }
+
+        // Fast check under short DB lock
+        let (folder_id, unchanged_hit) = {
+            let db = db_mutex.lock().unwrap();
+            let fid = ensure_folder_chain(&db, root_id, parent_rel, &mut folder_cache)?;
+            let hit = db.touch_unchanged_file(root_id, fid, &rel_path, item.size, item.mtime)?;
+            (fid, hit)
+        };
+
+        if let Some((existing_id, existing_md5)) = unchanged_hit {
+            seen_ids.insert(existing_id);
+
+            if opts.compute_md5 && existing_md5.is_none() {
+                match compute_md5_cancellable(&item.abs_path, cancel)? {
+                    Some(hash) => {
+                        let db = db_mutex.lock().unwrap();
+                        let _ = db.update_file_md5(existing_id, &hash);
+                    }
+                    None => {
+                        report.cancelled = true;
+                        break;
+                    }
+                }
+            }
+            if opts.generate_thumbs && item.media_type == "video" {
+                let thumb_path = thumbs_dir.join(format!("{}.jpg", existing_id));
+                if !thumb_path.exists() {
+                    let _ = generate_video_thumbnail(&item.abs_path, &thumb_path, None);
+                }
+            }
+
+            report.unchanged += 1;
+            if let Some(p) = progress {
+                let mut st = p.lock().unwrap();
+                st.processed += 1;
+                st.unchanged += 1;
+            }
+            continue;
+        }
+
         let episode_num = extract_episode_num(&filename);
 
         let md5 = if opts.compute_md5 {
-            compute_md5(path).ok()
+            match compute_md5_cancellable(&item.abs_path, cancel)? {
+                Some(h) => Some(h),
+                None => {
+                    report.cancelled = true;
+                    break;
+                }
+            }
         } else {
             None
         };
 
-        // 如果文件是从别处移动/重命名过来的，靠 MD5 + size 自动认回原记录并保留所有标签！
         if let Some(ref hash) = md5 {
-            if let Some(relocated_id) = db.try_relocate_by_md5(
-                hash,
-                size,
-                root.id,
-                folder_id,
-                &rel_path,
-                &filename,
-                mtime,
-                episode_num,
-            )? {
-                if opts.generate_thumbs && media_type == "video" {
-                    let thumb_path = thumbs_dir.join(format!("{}.jpg", relocated_id));
+            let relocated_id = {
+                let db = db_mutex.lock().unwrap();
+                db.try_relocate_by_md5(
+                    hash,
+                    item.size,
+                    root_id,
+                    folder_id,
+                    &rel_path,
+                    &filename,
+                    item.mtime,
+                    episode_num,
+                )?
+            };
+            if let Some(rid) = relocated_id {
+                seen_ids.insert(rid);
+                if opts.generate_thumbs && item.media_type == "video" {
+                    let thumb_path = thumbs_dir.join(format!("{}.jpg", rid));
                     if !thumb_path.exists() {
-                        let _ = generate_video_thumbnail(path, &thumb_path, None);
+                        let _ = generate_video_thumbnail(&item.abs_path, &thumb_path, None);
                     }
                 }
                 report.relocated += 1;
+                if let Some(p) = progress {
+                    let mut st = p.lock().unwrap();
+                    st.processed += 1;
+                    st.relocated += 1;
+                }
                 continue;
             }
         }
 
-        let media_meta = probe_media(path);
+        if cancel.load(Ordering::Relaxed) {
+            report.cancelled = true;
+            break;
+        }
+
+        // Run ffprobe outside DB lock
+        let media_meta = probe_media(&item.abs_path);
         let input = UpsertFileInput {
-            root_id: root.id,
+            root_id,
             folder_id,
             rel_path,
             filename,
-            ext,
-            media_type: media_type.to_string(),
-            size,
-            mtime,
+            ext: item.ext,
+            media_type: item.media_type.to_string(),
+            size: item.size,
+            mtime: item.mtime,
             md5,
             width: media_meta.width,
             height: media_meta.height,
@@ -185,15 +308,32 @@ pub fn scan_directory(
             episode_num,
         };
 
-        let file_id = db.upsert_file(&input)?;
-        if opts.generate_thumbs && media_type == "video" {
+        let file_id = {
+            let db = db_mutex.lock().unwrap();
+            db.upsert_file(&input)?
+        };
+        seen_ids.insert(file_id);
+
+        if opts.generate_thumbs && item.media_type == "video" {
             let thumb_path = thumbs_dir.join(format!("{}.jpg", file_id));
-            let _ = generate_video_thumbnail(path, &thumb_path, media_meta.duration_sec);
+            let _ = generate_video_thumbnail(&item.abs_path, &thumb_path, media_meta.duration_sec);
         }
+
         report.added += 1;
+        if let Some(p) = progress {
+            let mut st = p.lock().unwrap();
+            st.processed += 1;
+            st.added += 1;
+        }
     }
 
-    report.pruned_folders = db.prune_empty_folders(root.id)?;
+    // Only prune missing files & empty folders if scan completed without cancellation
+    if !report.cancelled {
+        let db = db_mutex.lock().unwrap();
+        let _ = db.mark_unseen_files_missing(root_id, &seen_ids);
+        report.pruned_folders = db.prune_empty_folders(root_id)?;
+    }
+
     Ok(report)
 }
 

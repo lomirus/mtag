@@ -7,6 +7,7 @@ use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone, Default)]
 pub struct MediaMeta {
@@ -27,19 +28,23 @@ pub fn classify_media_type(ext: &str) -> Option<&'static str> {
     }
 }
 
-pub fn compute_md5(path: &Path) -> Result<String> {
+/// Compute file MD5 with cancellation check on every 1 MiB chunk
+pub fn compute_md5_cancellable(path: &Path, cancel: &AtomicBool) -> Result<Option<String>> {
     let mut file =
         File::open(path).with_context(|| format!("Failed to read file for MD5: {}", path.display()))?;
     let mut hasher = Md5::new();
-    let mut buf = vec![0u8; 1024 * 1024]; // 1 MiB 缓冲区，兼顾速度与低内存
+    let mut buf = vec![0u8; 1024 * 1024];
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
         let n = file.read(&mut buf)?;
         if n == 0 {
             break;
         }
         hasher.update(&buf[..n]);
     }
-    Ok(hex::encode(hasher.finalize()))
+    Ok(Some(hex::encode(hasher.finalize())))
 }
 
 #[derive(Debug, Deserialize)]

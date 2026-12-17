@@ -24,19 +24,17 @@ async fn main() -> Result<()> {
             server::run_server(paths, &host, port, open).await?;
         }
 
-        Commands::Scan {
-            path,
-            no_md5,
-            no_thumbs,
-        } => {
-            let db = Database::open(&paths.db_path)?;
+        Commands::Scan { path, md5, thumbs } => {
+            let db_mutex = std::sync::Mutex::new(Database::open(&paths.db_path)?);
             let opts = ScanOptions {
-                compute_md5: !no_md5,
-                generate_thumbs: !no_thumbs,
+                compute_md5: md5,
+                generate_thumbs: thumbs,
             };
             let targets: Vec<PathBuf> = match path {
                 Some(p) => vec![p],
-                None => db
+                None => db_mutex
+                    .lock()
+                    .unwrap()
                     .list_roots()?
                     .into_iter()
                     .map(|r| PathBuf::from(r.path))
@@ -47,9 +45,10 @@ async fn main() -> Result<()> {
                     "No mounted roots yet. Specify a directory to scan, e.g.: mtag scan /path/to/videos"
                 ));
             }
+            let cancel = std::sync::atomic::AtomicBool::new(false);
             let mut reports = Vec::new();
             for dir in targets {
-                let rep = scan_directory(&db, &dir, &paths.thumbs_dir, opts)?;
+                let rep = scan_directory(&db_mutex, &dir, &paths.thumbs_dir, opts, &cancel, None)?;
                 reports.push(rep);
             }
             if cli.json {

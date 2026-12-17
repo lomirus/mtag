@@ -39,12 +39,12 @@ pub enum Commands {
     Scan {
         /// Directory path to mount and scan
         path: Option<PathBuf>,
-        /// Skip MD5 fingerprinting during scan
+        /// Compute full MD5 checksums during scan (slower on large video libraries)
         #[arg(long)]
-        no_md5: bool,
-        /// Skip video thumbnail generation
+        md5: bool,
+        /// Pre-generate video thumbnails during scan (otherwise generated lazily on demand)
         #[arg(long)]
-        no_thumbs: bool,
+        thumbs: bool,
     },
 
     /// List all mounted root directories

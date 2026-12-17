@@ -87,6 +87,15 @@
 
       <!-- Main content pane -->
       <main class="main-pane">
+        <div id="scan-banner" class="scan-banner hidden">
+          <div class="scan-banner-top">
+            <span id="scan-banner-text" class="truncate"></span>
+            <button type="button" id="btn-cancel-running-scan" class="btn-ghost scan-cancel-btn" data-i18n="cancelScan">Cancel Scan</button>
+          </div>
+          <div class="scan-progress-track">
+            <div id="scan-progress-fill" class="scan-progress-fill"></div>
+          </div>
+        </div>
         <div id="active-filters-bar" class="active-filters-bar hidden"></div>
         <div id="content-area" class="content-area"></div>
       </main>
@@ -137,12 +146,8 @@
         </div>
         <div class="modal-options">
           <label class="toggle-inline">
-            <input type="checkbox" id="chk-scan-md5" checked />
-            <span data-i18n="scanOptMd5">Compute file fingerprint (preserves tags when files are moved or renamed)</span>
-          </label>
-          <label class="toggle-inline">
-            <input type="checkbox" id="chk-scan-thumbs" checked />
-            <span data-i18n="scanOptThumbs">Generate thumbnails in isolated data directory</span>
+            <input type="checkbox" id="chk-scan-md5" />
+            <span data-i18n="scanOptMd5">Compute MD5 fingerprint (slower on large libraries; preserves tags on move)</span>
           </label>
         </div>
         <div id="scan-modal-msg" class="form-msg"></div>
