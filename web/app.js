@@ -21,6 +21,7 @@ const state = {
 
   selectedFileId: null,
   selectedFile: null,
+  selectedFolderId: null,
   playingFileId: null,
 
   dirBrowserOpen: false,
@@ -174,6 +175,7 @@ function applyStateFromUrl() {
   state.sortDir = params.get("dir") === "desc" ? "desc" : "asc";
   state.selectedFileId = null;
   state.selectedFile = null;
+  state.selectedFolderId = null;
 
   // Sync topbar controls
   $("search-input").value = state.query;
@@ -294,6 +296,14 @@ async function refreshContent() {
     } else {
       state.selectedFileId = null;
       state.selectedFile = null;
+    }
+  }
+  if (state.selectedFolderId != null) {
+    const stillVisible =
+      state.browseData.subfolders.some((d) => d.id === state.selectedFolderId) ||
+      state.browseData.series_cards.some((s) => s.folder_id === state.selectedFolderId);
+    if (!stillVisible) {
+      state.selectedFolderId = null;
     }
   }
 
@@ -483,6 +493,7 @@ function renderBreadcrumbs() {
         state.mode = "all";
         state.selectedFileId = null;
         state.selectedFile = null;
+        state.selectedFolderId = null;
         syncUrl();
         syncFolderTreeActive();
         refreshContent();
@@ -607,8 +618,9 @@ function renderListView(area, data) {
   const rows = [];
 
   for (const d of data.subfolders) {
+    const selected = state.selectedFolderId === d.id;
     rows.push(`
-      <tr class="explorer-row" data-folder-open="${d.id}">
+      <tr class="explorer-row ${selected ? "selected" : ""}" data-folder-open="${d.id}">
         <td>
           <div class="name-cell">
             <span class="row-icon">📁</span>
@@ -625,11 +637,12 @@ function renderListView(area, data) {
   }
 
   for (const s of data.series_cards) {
+    const selected = state.selectedFolderId === s.folder_id;
     const thumb = s.cover_file_id
       ? `<img class="row-thumb" src="/api/thumbs/${s.cover_file_id}" alt="" loading="lazy" />`
       : `<span class="row-icon">🎞</span>`;
     rows.push(`
-      <tr class="explorer-row" data-folder-open="${s.folder_id}">
+      <tr class="explorer-row ${selected ? "selected" : ""}" data-folder-open="${s.folder_id}">
         <td>
           <div class="name-cell">
             ${thumb}
@@ -728,8 +741,9 @@ function renderGridView(area, data) {
   if (data.subfolders.length || data.series_cards.length) {
     const cards = [];
     for (const d of data.subfolders) {
+      const selected = state.selectedFolderId === d.id;
       cards.push(`
-        <div class="grid-card" data-folder-open="${d.id}">
+        <div class="grid-card ${selected ? "selected" : ""}" data-folder-open="${d.id}">
           <div class="grid-thumb-wrap">
             <span class="thumb-placeholder">📁</span>
             <span class="thumb-corner">${escapeHtml(t("itemsUnit", { count: d.file_count }))}</span>
@@ -744,11 +758,12 @@ function renderGridView(area, data) {
       `);
     }
     for (const s of data.series_cards) {
+      const selected = state.selectedFolderId === s.folder_id;
       const thumb = s.cover_file_id
         ? `<img src="/api/thumbs/${s.cover_file_id}" alt="" loading="lazy" />`
         : `<span class="thumb-placeholder">🎞</span>`;
       cards.push(`
-        <div class="grid-card" data-folder-open="${s.folder_id}">
+        <div class="grid-card ${selected ? "selected" : ""}" data-folder-open="${s.folder_id}">
           <div class="grid-thumb-wrap">
             ${thumb}
             <span class="thumb-corner">${escapeHtml(t("itemsUnit", { count: s.episode_count }))}</span>
@@ -803,8 +818,12 @@ function renderGridView(area, data) {
 
 function bindItemEvents(area) {
   area.querySelectorAll("[data-folder-open]").forEach((el) => {
+    const fid = Number(el.dataset.folderOpen);
     el.addEventListener("click", () => {
-      enterFolder(Number(el.dataset.folderOpen));
+      selectFolder(fid);
+    });
+    el.addEventListener("dblclick", () => {
+      enterFolder(fid);
     });
   });
 
@@ -914,8 +933,17 @@ function renderInspector() {
     return;
   }
 
-  const folder = state.browseData?.current_folder;
+  const selectedFolderObj =
+    state.selectedFolderId != null
+      ? state.folders.find((d) => d.id === state.selectedFolderId) || null
+      : null;
+  const folder = selectedFolderObj || state.browseData?.current_folder;
   if (folder) {
+    const seriesCard = state.browseData?.series_cards?.find((s) => s.folder_id === folder.id);
+    const isSelectedItem = Boolean(selectedFolderObj);
+    const coverHtml = seriesCard?.cover_file_id
+      ? `<div class="insp-preview" id="insp-folder-enter-preview"><img src="/api/thumbs/${seriesCard.cover_file_id}" alt="" /></div>`
+      : "";
     const tagPills = folder.tags.length
       ? folder.tags
           .map(
@@ -940,9 +968,20 @@ function renderInspector() {
       : "";
 
     insp.innerHTML = `
+      ${coverHtml}
       <h3 class="insp-title">📁 ${escapeHtml(folder.name)}</h3>
       <div class="insp-actions">
+        ${isSelectedItem ? `<button type="button" class="btn-primary" id="btn-folder-enter">${escapeHtml(t("enterFolderBtn"))}</button>` : ""}
         <button type="button" class="btn-ghost" id="btn-folder-reveal">${escapeHtml(t("revealFolder"))}</button>
+      </div>
+      <div>
+        <div class="insp-section-title">${escapeHtml(t("fileProps"))}</div>
+        <div class="insp-kv">
+          <span class="insp-k">${escapeHtml(t("propId"))}</span><span class="insp-v mono">#${folder.id}</span>
+          <span class="insp-k">${escapeHtml(t("colSize"))}</span><span class="insp-v">${seriesCard ? formatSize(seriesCard.total_size) : t("itemsUnit", { count: folder.file_count })}</span>
+          ${seriesCard?.total_duration_sec > 0 ? `<span class="insp-k">${escapeHtml(t("propDuration"))}</span><span class="insp-v">${formatDuration(seriesCard.total_duration_sec)}</span>` : ""}
+          <span class="insp-k">${escapeHtml(t("propPath"))}</span><span class="insp-v">${escapeHtml(folder.rel_path || "/")}</span>
+        </div>
       </div>
       <div>
         <div class="insp-section-title">${escapeHtml(t("seriesModeTitle"))}</div>
@@ -968,6 +1007,13 @@ function renderInspector() {
         <div class="insp-hint">${escapeHtml(t("folderTagHint"))}</div>
       </div>
     `;
+
+    if ($("btn-folder-enter")) {
+      $("btn-folder-enter").addEventListener("click", () => enterFolder(folder.id));
+    }
+    if ($("insp-folder-enter-preview")) {
+      $("insp-folder-enter-preview").addEventListener("click", () => enterFolder(folder.id));
+    }
 
     $("btn-folder-reveal").addEventListener("click", () =>
       api(`/api/folders/${folder.id}/reveal`, { method: "POST" })
@@ -1103,16 +1149,34 @@ function enterFolder(folderId) {
   state.folderId = folderId;
   state.selectedFileId = null;
   state.selectedFile = null;
+  state.selectedFolderId = null;
   syncUrl();
   syncFolderTreeActive();
   refreshContent();
 }
 
 function selectFile(fileId) {
+  state.selectedFolderId = null;
   state.selectedFileId = fileId;
   state.selectedFile = state.browseData?.files.find((f) => f.id === fileId) || null;
+  document.querySelectorAll("[data-folder-open]").forEach((el) => {
+    el.classList.remove("selected");
+  });
   document.querySelectorAll("[data-file-id]").forEach((el) => {
     el.classList.toggle("selected", Number(el.dataset.fileId) === fileId);
+  });
+  renderInspector();
+}
+
+function selectFolder(folderId) {
+  state.selectedFileId = null;
+  state.selectedFile = null;
+  state.selectedFolderId = folderId;
+  document.querySelectorAll("[data-file-id]").forEach((el) => {
+    el.classList.remove("selected");
+  });
+  document.querySelectorAll("[data-folder-open]").forEach((el) => {
+    el.classList.toggle("selected", Number(el.dataset.folderOpen) === folderId);
   });
   renderInspector();
 }
@@ -1510,6 +1574,7 @@ function initEvents() {
       state.folderId = null;
       state.selectedFileId = null;
       state.selectedFile = null;
+      state.selectedFolderId = null;
       syncUrl();
       syncFolderTreeActive();
       refreshContent();
