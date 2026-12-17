@@ -1,0 +1,597 @@
+use crate::config::AppPaths;
+use crate::db::{Database, FileFilter};
+use crate::opener::{open_with_system, reveal_in_explorer};
+use crate::scanner::{ScanOptions, scan_directory};
+use anyhow::Result;
+use axum::body::Body;
+use axum::extract::{Path as AxumPath, RawQuery, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use rust_embed::Embed;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio_util::io::ReaderStream;
+
+#[derive(Embed)]
+#[folder = "web/"]
+struct WebAssets;
+
+#[derive(Clone)]
+struct AppState {
+    db: Arc<Mutex<Database>>,
+    paths: AppPaths,
+}
+
+#[derive(Serialize)]
+struct ApiErrorBody {
+    error: String,
+}
+
+fn err_response(status: StatusCode, msg: impl ToString) -> Response {
+    (status, Json(ApiErrorBody { error: msg.to_string() })).into_response()
+}
+
+pub async fn run_server(
+    paths: AppPaths,
+    host: &str,
+    port: Option<u16>,
+    auto_open: bool,
+) -> Result<()> {
+    let db = Database::open(&paths.db_path)?;
+    let data_dir_display = paths.data_dir.display().to_string();
+    let state = AppState {
+        db: Arc::new(Mutex::new(db)),
+        paths,
+    };
+
+    let app = Router::new()
+        // 统计 & 根目录
+        .route("/api/stats", get(api_stats))
+        .route("/api/roots", get(api_list_roots))
+        .route("/api/roots/scan", post(api_scan_root))
+        .route("/api/roots/{id}", delete(api_delete_root))
+        // 文件夹树 & 剧集 & 文件夹标签
+        .route("/api/folders", get(api_list_folders))
+        .route("/api/folders/{id}/series", post(api_set_folder_series))
+        .route("/api/folders/{id}/tags", post(api_add_folder_tags))
+        .route("/api/folders/{id}/tags/{tag_id}", delete(api_remove_folder_tag))
+        .route("/api/folders/{id}/reveal", post(api_reveal_folder))
+        // 标签 & 浏览 & 文件操作
+        .route("/api/tags", get(api_list_tags))
+        .route("/api/browse", get(api_browse))
+        .route("/api/files/{id}", get(api_get_file))
+        .route("/api/files/{id}/tags", post(api_add_file_tags))
+        .route("/api/files/{id}/tags/{tag_id}", delete(api_remove_file_tag))
+        .route("/api/files/{id}/open", post(api_open_file))
+        .route("/api/files/{id}/reveal", post(api_reveal_file))
+        // 缩略图 & 流式播放
+        .route("/api/thumbs/{id}", get(api_thumb))
+        .route("/api/stream/{id}", get(api_stream))
+        // 内嵌静态前端
+        .route("/", get(serve_index))
+        .route("/{*path}", get(serve_static))
+        .with_state(state);
+
+    let (listener, bound_port) = match port {
+        Some(p) => {
+            let addr = format!("{}:{}", host, p);
+            let l = tokio::net::TcpListener::bind(&addr)
+                .await
+                .map_err(|e| anyhow::anyhow!("绑定 {} 失败（端口可能已被占用）: {}", addr, e))?;
+            (l, p)
+        }
+        None => {
+            let mut found = None;
+            for p in 18470u16..18500u16 {
+                let addr = format!("{}:{}", host, p);
+                if let Ok(l) = tokio::net::TcpListener::bind(&addr).await {
+                    found = Some((l, p));
+                    break;
+                }
+            }
+            match found {
+                Some(pair) => pair,
+                None => {
+                    let l = tokio::net::TcpListener::bind(format!("{}:0", host)).await?;
+                    let p = l.local_addr()?.port();
+                    (l, p)
+                }
+            }
+        }
+    };
+
+    let url = format!("http://{}:{}", host, bound_port);
+    println!("mtag 服务已启动: {}", url);
+    println!("数据目录: {}", data_dir_display);
+    println!("按 Ctrl+C 退出。");
+
+    if auto_open {
+        let _ = open_url(&url);
+    }
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+fn open_url(url: &str) -> Result<()> {
+    #[cfg(windows)]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn()?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(url).spawn()?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open").arg(url).spawn()?;
+    }
+    Ok(())
+}
+
+async fn serve_index() -> Response {
+    serve_embedded("index.html")
+}
+
+async fn serve_static(AxumPath(path): AxumPath<String>) -> Response {
+    let trimmed = path.trim_start_matches('/');
+    if trimmed.is_empty() {
+        return serve_embedded("index.html");
+    }
+    serve_embedded(trimmed)
+}
+
+fn serve_embedded(path: &str) -> Response {
+    match WebAssets::get(path) {
+        Some(content) => {
+            let mime = mime_guess::from_path(path).first_or_octet_stream();
+            (
+                [(header::CONTENT_TYPE, mime.as_ref().to_string())],
+                content.data.into_owned(),
+            )
+                .into_response()
+        }
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn api_stats(State(state): State<AppState>) -> Response {
+    let db = state.db.lock().unwrap();
+    match db.stats() {
+        Ok(s) => Json(s).into_response(),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn api_list_roots(State(state): State<AppState>) -> Response {
+    let db = state.db.lock().unwrap();
+    match db.list_roots() {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct ScanRequest {
+    path: Option<String>,
+    root_id: Option<i64>,
+    #[serde(default = "default_true")]
+    compute_md5: bool,
+    #[serde(default = "default_true")]
+    generate_thumbs: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+async fn api_scan_root(State(state): State<AppState>, Json(req): Json<ScanRequest>) -> Response {
+    let opts = ScanOptions {
+        compute_md5: req.compute_md5,
+        generate_thumbs: req.generate_thumbs,
+    };
+
+    let targets: Vec<PathBuf> = {
+        let db = state.db.lock().unwrap();
+        if let Some(p) = req.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            vec![PathBuf::from(p)]
+        } else if let Some(rid) = req.root_id {
+            match db.get_root(rid) {
+                Ok(Some(r)) => vec![PathBuf::from(r.path)],
+                Ok(None) => return err_response(StatusCode::NOT_FOUND, "未找到对应根目录"),
+                Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+            }
+        } else {
+            match db.list_roots() {
+                Ok(roots) => roots.into_iter().map(|r| PathBuf::from(r.path)).collect(),
+                Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+            }
+        }
+    };
+
+    if targets.is_empty() {
+        return err_response(StatusCode::BAD_REQUEST, "请提供要扫描的目录路径");
+    }
+
+    let db_arc = state.db.clone();
+    let thumbs_dir = state.paths.thumbs_dir.clone();
+    let result = tokio::task::spawn_blocking(move || -> Result<Vec<_>> {
+        let db = db_arc.lock().unwrap();
+        let mut reports = Vec::new();
+        for dir in targets {
+            let rep = scan_directory(&db, &dir, &thumbs_dir, opts)?;
+            reports.push(rep);
+        }
+        Ok(reports)
+    })
+    .await;
+
+    match result {
+        Ok(Ok(reports)) => Json(reports).into_response(),
+        Ok(Err(e)) => err_response(StatusCode::BAD_REQUEST, e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn api_delete_root(State(state): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
+    let db = state.db.lock().unwrap();
+    match db.remove_root(id) {
+        Ok(()) => {
+            let _ = db.delete_unused_tags();
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn api_list_folders(State(state): State<AppState>) -> Response {
+    let db = state.db.lock().unwrap();
+    match db.list_folder_tree() {
+        Ok(tree) => Json(tree).into_response(),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct SeriesRequest {
+    is_series: bool,
+}
+
+async fn api_set_folder_series(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+    Json(req): Json<SeriesRequest>,
+) -> Response {
+    let db = state.db.lock().unwrap();
+    match db.set_folder_series(id, req.is_series) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => err_response(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct TagsPayload {
+    tags: Vec<String>,
+    #[serde(default = "default_manual")]
+    source: String,
+}
+
+fn default_manual() -> String {
+    "manual".to_string()
+}
+
+async fn api_add_folder_tags(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+    Json(req): Json<TagsPayload>,
+) -> Response {
+    let db = state.db.lock().unwrap();
+    match db.add_folder_tags(id, &req.tags, &req.source) {
+        Ok(ids) => Json(serde_json::json!({ "added_tag_ids": ids })).into_response(),
+        Err(e) => err_response(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn api_remove_folder_tag(
+    State(state): State<AppState>,
+    AxumPath((id, tag_id)): AxumPath<(i64, i64)>,
+) -> Response {
+    let db = state.db.lock().unwrap();
+    match db.remove_folder_tag_by_id(id, tag_id) {
+        Ok(()) => {
+            let _ = db.delete_unused_tags();
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn api_list_tags(State(state): State<AppState>) -> Response {
+    let db = state.db.lock().unwrap();
+    match db.list_tags_with_counts() {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn api_browse(State(state): State<AppState>, RawQuery(raw_q): RawQuery) -> Response {
+    let filter = parse_browse_query(raw_q.as_deref().unwrap_or(""));
+    let db = state.db.lock().unwrap();
+    match db.browse(&filter, &state.paths.thumbs_dir) {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+fn parse_browse_query(raw: &str) -> FileFilter {
+    let mut filter = FileFilter::default();
+    for pair in raw.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = percent_decode(k);
+        let val = percent_decode(v);
+        match key.as_str() {
+            "root_id" => filter.root_id = val.parse().ok(),
+            "folder_id" => filter.folder_id = val.parse().ok(),
+            "recursive" => filter.recursive = val == "1" || val.eq_ignore_ascii_case("true"),
+            "q" | "query" => {
+                if !val.trim().is_empty() {
+                    filter.query = Some(val);
+                }
+            }
+            "tag" => {
+                if !val.trim().is_empty() {
+                    filter.tags_all.push(val);
+                }
+            }
+            "exclude" => {
+                if !val.trim().is_empty() {
+                    filter.tags_exclude.push(val);
+                }
+            }
+            "untagged" => filter.untagged_only = val == "1" || val.eq_ignore_ascii_case("true"),
+            "collapse_series" => {
+                filter.collapse_series = val == "1" || val.eq_ignore_ascii_case("true")
+            }
+            "sort_by" => {
+                if !val.is_empty() {
+                    filter.sort_by = Some(val);
+                }
+            }
+            "limit" => filter.limit = val.parse().ok(),
+            _ => {}
+        }
+    }
+    filter
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((h << 4) | l);
+                i += 3;
+                continue;
+            }
+            out.push(bytes[i]);
+            i += 1;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+async fn api_get_file(State(state): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
+    let db = state.db.lock().unwrap();
+    match db.get_file_by_id(id, &state.paths.thumbs_dir) {
+        Ok(Some(file)) => Json(file).into_response(),
+        Ok(None) => err_response(StatusCode::NOT_FOUND, "未找到文件"),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn api_add_file_tags(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+    Json(req): Json<TagsPayload>,
+) -> Response {
+    let db = state.db.lock().unwrap();
+    match db.add_file_tags(id, &req.tags, &req.source) {
+        Ok(ids) => Json(serde_json::json!({ "added_tag_ids": ids })).into_response(),
+        Err(e) => err_response(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn api_remove_file_tag(
+    State(state): State<AppState>,
+    AxumPath((id, tag_id)): AxumPath<(i64, i64)>,
+) -> Response {
+    let db = state.db.lock().unwrap();
+    match db.remove_file_tag_by_id(id, tag_id) {
+        Ok(()) => {
+            let _ = db.delete_unused_tags();
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn api_open_file(State(state): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
+    let abs = {
+        let db = state.db.lock().unwrap();
+        db.get_file_abs_path(id)
+    };
+    match abs {
+        Ok(Some(path)) => match open_with_system(&path) {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(e) => err_response(StatusCode::BAD_REQUEST, e),
+        },
+        Ok(None) => err_response(StatusCode::NOT_FOUND, "未找到文件"),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn api_reveal_file(State(state): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
+    let abs = {
+        let db = state.db.lock().unwrap();
+        db.get_file_abs_path(id)
+    };
+    match abs {
+        Ok(Some(path)) => match reveal_in_explorer(&path) {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(e) => err_response(StatusCode::BAD_REQUEST, e),
+        },
+        Ok(None) => err_response(StatusCode::NOT_FOUND, "未找到文件"),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn api_reveal_folder(State(state): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
+    let abs = {
+        let db = state.db.lock().unwrap();
+        db.get_folder_abs_path(id)
+    };
+    match abs {
+        Ok(Some(path)) => match reveal_in_explorer(&path) {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(e) => err_response(StatusCode::BAD_REQUEST, e),
+        },
+        Ok(None) => err_response(StatusCode::NOT_FOUND, "未找到文件夹"),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn api_thumb(State(state): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
+    let thumb = state.paths.thumbs_dir.join(format!("{}.jpg", id));
+    match tokio::fs::read(&thumb).await {
+        Ok(bytes) => (
+            [
+                (header::CONTENT_TYPE, "image/jpeg"),
+                (header::CACHE_CONTROL, "public, max-age=86400"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// 支持 HTTP Range 断点续传的只读流式媒体播放接口（可直接拖动视频进度条）
+async fn api_stream(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+    headers: HeaderMap,
+) -> Response {
+    let abs_path = {
+        let db = state.db.lock().unwrap();
+        match db.get_file_abs_path(id) {
+            Ok(Some(p)) => p,
+            Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+            Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+        }
+    };
+
+    let Ok(mut file) = tokio::fs::File::open(&abs_path).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(meta) = file.metadata().await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let file_size = meta.len();
+    let mime = mime_guess::from_path(&abs_path)
+        .first_or_octet_stream()
+        .to_string();
+
+    if let Some(range_val) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        if let Some((start, end)) = parse_http_range(range_val, file_size) {
+            let chunk_len = end - start + 1;
+            if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+            let stream = ReaderStream::new(file.take(chunk_len));
+            let mut resp = Response::new(Body::from_stream(stream));
+            *resp.status_mut() = StatusCode::PARTIAL_CONTENT;
+            let rh = resp.headers_mut();
+            rh.insert(header::CONTENT_TYPE, HeaderValue::from_str(&mime).unwrap());
+            rh.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+            rh.insert(
+                header::CONTENT_LENGTH,
+                HeaderValue::from_str(&chunk_len.to_string()).unwrap(),
+            );
+            rh.insert(
+                header::CONTENT_RANGE,
+                HeaderValue::from_str(&format!("bytes {}-{}/{}", start, end, file_size)).unwrap(),
+            );
+            return resp;
+        }
+    }
+
+    let stream = ReaderStream::new(file);
+    let mut resp = Response::new(Body::from_stream(stream));
+    let rh = resp.headers_mut();
+    rh.insert(header::CONTENT_TYPE, HeaderValue::from_str(&mime).unwrap());
+    rh.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    rh.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from_str(&file_size.to_string()).unwrap(),
+    );
+    resp
+}
+
+fn parse_http_range(header_val: &str, file_size: u64) -> Option<(u64, u64)> {
+    if file_size == 0 {
+        return None;
+    }
+    let range = header_val.strip_prefix("bytes=")?;
+    let first = range.split(',').next()?.trim();
+    let (s_str, e_str) = first.split_once('-')?;
+    if s_str.is_empty() {
+        let suffix: u64 = e_str.parse().ok()?;
+        let start = file_size.saturating_sub(suffix);
+        return Some((start, file_size - 1));
+    }
+    let start: u64 = s_str.parse().ok()?;
+    if start >= file_size {
+        return None;
+    }
+    let end = if e_str.is_empty() {
+        file_size - 1
+    } else {
+        e_str.parse::<u64>().ok()?.min(file_size - 1)
+    };
+    if start > end {
+        return None;
+    }
+    Some((start, end))
+}

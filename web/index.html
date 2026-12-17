@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>mtag — 媒体资源管理器</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 顶部工具栏 -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="brand" id="btn-home" title="回到全部文件">mtag</span>
+        <nav class="breadcrumbs" id="breadcrumbs"></nav>
+      </div>
+      <div class="topbar-right">
+        <input
+          type="search"
+          id="search-input"
+          class="search-input"
+          placeholder="搜索文件名、路径或标签…"
+          autocomplete="off"
+        />
+        <select id="sort-select" class="select-ctrl" title="排序方式">
+          <option value="episode">默认 / 集数顺序</option>
+          <option value="name">按名称</option>
+          <option value="mtime">按修改时间</option>
+          <option value="size">按文件大小</option>
+          <option value="duration">按时长</option>
+        </select>
+        <label class="toggle-inline" title="将标记为剧集的文件夹折叠为单条合集">
+          <input type="checkbox" id="chk-collapse-series" checked />
+          <span>折叠剧集</span>
+        </label>
+        <div class="view-switch" role="group" aria-label="视图切换">
+          <button type="button" id="btn-view-list" class="seg-btn active" title="列表视图">列表</button>
+          <button type="button" id="btn-view-grid" class="seg-btn" title="缩略图视图">网格</button>
+        </div>
+        <button type="button" id="btn-rescan" class="btn-ghost" title="增量重扫全部已挂载目录">刷新扫描</button>
+        <button type="button" id="btn-add-root" class="btn-primary">+ 添加目录</button>
+      </div>
+    </header>
+
+    <!-- 三栏主体 -->
+    <div class="workspace">
+      <!-- 左侧栏：快捷视图 + 文件夹树 + 多维属性筛选 -->
+      <aside class="sidebar">
+        <section class="side-section">
+          <div class="side-title">视图</div>
+          <ul class="nav-list" id="quick-views">
+            <li>
+              <button type="button" class="nav-item active" data-mode="all">
+                <span>全部文件</span>
+                <span class="muted-count" id="stat-all">0</span>
+              </button>
+            </li>
+            <li>
+              <button type="button" class="nav-item" data-mode="untagged">
+                <span>未打标签</span>
+                <span class="muted-count" id="stat-untagged">0</span>
+              </button>
+            </li>
+          </ul>
+        </section>
+
+        <section class="side-section">
+          <div class="side-title">文件夹</div>
+          <div id="folder-tree" class="folder-tree"></div>
+        </section>
+
+        <section class="side-section">
+          <div class="side-title-row">
+            <span class="side-title">属性标签</span>
+            <span class="hint-text" title="左键点击包含该标签，右键点击排除该标签">点击筛选 · 右键排除</span>
+          </div>
+          <div id="tag-facets" class="tag-facets"></div>
+        </section>
+      </aside>
+
+      <!-- 中间主区域 -->
+      <main class="main-pane">
+        <!-- 当前激活的筛选条件条 -->
+        <div id="active-filters-bar" class="active-filters-bar hidden"></div>
+
+        <!-- 内容展示区 -->
+        <div id="content-area" class="content-area"></div>
+      </main>
+
+      <!-- 右侧极简属性检查器 -->
+      <aside class="inspector" id="inspector">
+        <div class="inspector-empty">
+          选中任意文件或进入文件夹以查看属性与编辑标签
+        </div>
+      </aside>
+    </div>
+
+    <!-- 底部状态条 -->
+    <footer class="statusbar">
+      <span id="status-left">就绪</span>
+      <span id="status-right" class="muted">原文件只读保护 · MD5 不变</span>
+    </footer>
+  </div>
+
+  <!-- 添加扫描目录弹窗 -->
+  <div id="modal-scan" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span>添加媒体目录（只读扫描）</span>
+        <button type="button" class="icon-close" id="btn-close-scan">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">输入本地文件夹完整路径。mtag 仅做只读索引，不会修改原文件或在该目录生成任何额外文件。</p>
+        <input
+          type="text"
+          id="input-scan-path"
+          class="text-input"
+          placeholder="例如：E:\Videos 或 /Users/name/Movies"
+        />
+        <div class="modal-options">
+          <label class="toggle-inline">
+            <input type="checkbox" id="chk-scan-md5" checked />
+            <span>计算文件指纹（移动或重命名文件后自动保留标签）</span>
+          </label>
+          <label class="toggle-inline">
+            <input type="checkbox" id="chk-scan-thumbs" checked />
+            <span>生成独立缩略图</span>
+          </label>
+        </div>
+        <div id="scan-modal-msg" class="form-msg"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn-ghost" id="btn-cancel-scan">取消</button>
+        <button type="button" class="btn-primary" id="btn-confirm-scan">开始扫描</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 极简内置播放弹窗 -->
+  <div id="modal-player" class="modal-backdrop hidden">
+    <div class="player-card">
+      <div class="modal-header">
+        <span id="player-title" class="truncate"></span>
+        <div class="player-actions">
+          <button type="button" class="btn-ghost" id="btn-player-system">本机播放器打开</button>
+          <button type="button" class="icon-close" id="btn-close-player">&times;</button>
+        </div>
+      </div>
+      <div class="player-stage" id="player-stage"></div>
+    </div>
+  </div>
+
+  <!-- 标签自动补全列表 -->
+  <datalist id="tag-suggestions"></datalist>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

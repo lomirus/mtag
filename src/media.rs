@@ -1,0 +1,232 @@
+use anyhow::{Context, Result};
+use md5::{Digest, Md5};
+use regex::Regex;
+use serde::Deserialize;
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+
+#[derive(Debug, Clone, Default)]
+pub struct MediaMeta {
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub duration_sec: Option<f64>,
+    pub video_codec: Option<String>,
+    pub audio_codec: Option<String>,
+}
+
+pub fn classify_media_type(ext: &str) -> Option<&'static str> {
+    match ext.to_ascii_lowercase().as_str() {
+        "mp4" | "mkv" | "mov" | "webm" | "avi" | "m4v" | "flv" | "wmv" | "ts" | "m2ts" | "mpg"
+        | "mpeg" | "rmvb" | "3gp" | "ogv" => Some("video"),
+        "mp3" | "flac" | "wav" | "m4a" | "aac" | "ogg" | "opus" | "wma" | "alac" => Some("audio"),
+        "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" | "avif" | "heic" => Some("image"),
+        _ => None,
+    }
+}
+
+pub fn compute_md5(path: &Path) -> Result<String> {
+    let mut file =
+        File::open(path).with_context(|| format!("读取文件计算 MD5 失败: {}", path.display()))?;
+    let mut hasher = Md5::new();
+    let mut buf = vec![0u8; 1024 * 1024]; // 1 MiB 缓冲区，兼顾速度与低内存
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+#[derive(Debug, Deserialize)]
+struct FfprobeOutput {
+    #[serde(default)]
+    streams: Vec<FfprobeStream>,
+    format: Option<FfprobeFormat>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FfprobeStream {
+    codec_type: Option<String>,
+    codec_name: Option<String>,
+    width: Option<i64>,
+    height: Option<i64>,
+    duration: Option<String>,
+    tags: Option<FfprobeStreamTags>,
+    #[serde(default)]
+    side_data_list: Vec<FfprobeSideData>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FfprobeStreamTags {
+    rotate: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FfprobeSideData {
+    rotation: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FfprobeFormat {
+    duration: Option<String>,
+}
+
+/// 调用 ffprobe 提取视频/音频/图片基础技术元数据（自动处理旋转角）
+pub fn probe_media(path: &Path) -> MediaMeta {
+    let mut meta = MediaMeta::default();
+
+    let output = Command::new("ffprobe")
+        .args([
+            "-v",
+            "quiet",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+        ])
+        .arg(path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output();
+
+    let Ok(out) = output else {
+        return meta;
+    };
+    if !out.status.success() {
+        return meta;
+    }
+
+    let Ok(parsed) = serde_json::from_slice::<FfprobeOutput>(&out.stdout) else {
+        return meta;
+    };
+
+    if let Some(fmt) = parsed.format {
+        if let Some(d) = fmt.duration.and_then(|s| s.parse::<f64>().ok()) {
+            meta.duration_sec = Some(d);
+        }
+    }
+
+    for stream in parsed.streams {
+        match stream.codec_type.as_deref() {
+            Some("video") => {
+                if meta.video_codec.is_none() {
+                    meta.video_codec = stream.codec_name;
+                }
+                if meta.width.is_none() {
+                    if let (Some(mut w), Some(mut h)) = (stream.width, stream.height) {
+                        // 检测旋转元数据（90 / -90 / 270 度交换宽高，避免把竖屏手机视频误判为横屏）
+                        let mut rotation = stream
+                            .tags
+                            .and_then(|t| t.rotate)
+                            .and_then(|r| r.parse::<i64>().ok())
+                            .unwrap_or(0);
+                        if rotation == 0 {
+                            for sd in stream.side_data_list {
+                                if let Some(rot) = sd.rotation {
+                                    rotation = rot;
+                                    break;
+                                }
+                            }
+                        }
+                        if rotation.abs() % 180 == 90 {
+                            std::mem::swap(&mut w, &mut h);
+                        }
+                        meta.width = Some(w);
+                        meta.height = Some(h);
+                    }
+                }
+                if meta.duration_sec.is_none() {
+                    if let Some(d) = stream.duration.and_then(|s| s.parse::<f64>().ok()) {
+                        meta.duration_sec = Some(d);
+                    }
+                }
+            }
+            Some("audio") => {
+                if meta.audio_codec.is_none() {
+                    meta.audio_codec = stream.codec_name;
+                }
+                if meta.duration_sec.is_none() {
+                    if let Some(d) = stream.duration.and_then(|s| s.parse::<f64>().ok()) {
+                        meta.duration_sec = Some(d);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    meta
+}
+
+/// 生成独立存放在软件数据目录的轻量缩略图（绝不修改原目录）
+pub fn generate_video_thumbnail(video_path: &Path, thumb_path: &Path, duration_sec: Option<f64>) -> bool {
+    if thumb_path.exists() {
+        return true;
+    }
+    let seek_sec = match duration_sec {
+        Some(d) if d > 10.0 => (d * 0.15).min(30.0),
+        Some(d) if d > 2.0 => d * 0.25,
+        _ => 0.0,
+    };
+    let seek_str = format!("{:.2}", seek_sec);
+
+    let status = Command::new("ffmpeg")
+        .args(["-y", "-v", "quiet", "-ss", &seek_str, "-i"])
+        .arg(video_path)
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale='min(480,iw)':-2",
+            "-q:v",
+            "5",
+        ])
+        .arg(thumb_path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+
+    matches!(status, Ok(s) if s.success()) && thumb_path.exists()
+}
+
+/// 从文件名提取集数，用于《西部世界》第 1~10 集这类剧集的自然顺序排列
+pub fn extract_episode_num(filename: &str) -> Option<f64> {
+    static RE_SEASON_EP: OnceLock<Regex> = OnceLock::new();
+    static RE_EP: OnceLock<Regex> = OnceLock::new();
+    static RE_ZH: OnceLock<Regex> = OnceLock::new();
+    static RE_LEADING_NUM: OnceLock<Regex> = OnceLock::new();
+
+    let stem = Path::new(filename)
+        .file_stem()
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default();
+
+    let re_se = RE_SEASON_EP.get_or_init(|| Regex::new(r"(?i)S(\d{1,2})\s*E(\d{1,4}(?:\.\d+)?)").unwrap());
+    if let Some(cap) = re_se.captures(&stem) {
+        let s: f64 = cap.get(1)?.as_str().parse().ok()?;
+        let e: f64 = cap.get(2)?.as_str().parse().ok()?;
+        return Some(s * 1000.0 + e);
+    }
+
+    let re_ep = RE_EP.get_or_init(|| Regex::new(r"(?i)(?:^|[\s._\-\[\(])(?:EP|E)(\d{1,4}(?:\.\d+)?)(?:$|[\s._\-\]\)])").unwrap());
+    if let Some(cap) = re_ep.captures(&stem) {
+        return cap.get(1)?.as_str().parse().ok();
+    }
+
+    let re_zh = RE_ZH.get_or_init(|| Regex::new(r"第\s*(\d{1,4}(?:\.\d+)?)\s*[集话期話]").unwrap());
+    if let Some(cap) = re_zh.captures(&stem) {
+        return cap.get(1)?.as_str().parse().ok();
+    }
+
+    let re_lead = RE_LEADING_NUM.get_or_init(|| Regex::new(r"^\s*(\d{1,4})(?:$|[\s._\-])").unwrap());
+    if let Some(cap) = re_lead.captures(&stem) {
+        return cap.get(1)?.as_str().parse().ok();
+    }
+
+    None
+}
