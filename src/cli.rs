@@ -1,11 +1,102 @@
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
+const MAIN_AFTER_LONG_HELP: &str = "\
+CONCEPTS & RULES:
+  - Read-only guarantee: mtag NEVER modifies source media files or writes sidecars into media folders.
+  - Tag format: `dimension:name` (e.g. `genre:scifi`, `actor:Alice`). If no colon is given, dimension defaults to `tag`.
+  - Tag inheritance: Tags attached to a folder are automatically inherited by all files inside (and nested subfolders).
+  - Provenance protection: Tags with `--source manual` are never overwritten by `--source ai`.
+  - Machine output: Pass global `--json` before any subcommand for structured JSON output.
+
+TYPICAL AI / AUTOMATION WORKFLOW:
+  1. Scan directory:     mtag scan /path/to/videos
+  2. Inspect folders:    mtag --json folders
+  3. Find untagged:      mtag --json list --untagged --limit 50
+  4. Bulk apply tags:    mtag batch --file updates.json
+  Run `mtag <subcommand> --help` for exact JSON schemas and examples.";
+
+const LIST_AFTER_LONG_HELP: &str = "\
+JSON OUTPUT SCHEMA (`mtag --json list ...`):
+  Returns a JSON object (NOT a bare array):
+  {
+    \"total_files\": 42,
+    \"series_cards\": [ { \"folder_id\": 5, \"name\": \"...\", \"rel_path\": \"...\", \"episode_count\": 10, \"tags\": [...] } ],
+    \"files\": [ { \"id\": 12, \"folder_id\": 5, \"folder_name\": \"...\", \"rel_path\": \"...\", \"filename\": \"...\", \"size\": 12345, \"width\": 1920, \"height\": 1080, \"duration_sec\": 120.5, \"tags\": [{ \"full\": \"genre:scifi\", \"source\": \"manual\", \"inherited\": true }] } ]
+  }
+
+EXAMPLES:
+  mtag --json list --untagged --limit 20
+  mtag list --tag genre:scifi --tag actor:Alice --exclude status:archived
+  mtag --json list --collapse-series --sort name";
+
+const FOLDERS_AFTER_LONG_HELP: &str = "\
+JSON OUTPUT SCHEMA (`mtag --json folders`):
+  Returns a JSON array of folder objects:
+  [
+    {
+      \"id\": 12,
+      \"root_id\": 1,
+      \"parent_id\": 1,
+      \"rel_path\": \"Westworld\",
+      \"name\": \"Westworld\",
+      \"is_series\": true,
+      \"file_count\": 10,
+      \"tags\": [{ \"id\": 3, \"dimension\": \"genre\", \"name\": \"scifi\", \"full\": \"genre:scifi\", \"source\": \"manual\", \"inherited\": false }]
+    }
+  ]";
+
+const TAG_AFTER_LONG_HELP: &str = "\
+EXAMPLES:
+  mtag tag 42 --add genre:scifi --add actor:Alice --source ai
+  mtag tag 42 --remove tag:temp
+  mtag --json tag 42 --add rating:favorite";
+
+const FOLDER_TAG_AFTER_LONG_HELP: &str = "\
+NOTES:
+  - <TARGET> accepts either a numeric folder ID (from `mtag --json folders`) or an absolute folder path.
+  - Setting `--series true` or `--series false` marks the folder as manually overridden so future scans preserve your choice.
+
+EXAMPLES:
+  mtag folder-tag 12 --series true --add genre:scifi --add actor:Alice
+  mtag folder-tag \"E:\\Videos\\Westworld\" --add genre:scifi --source ai
+  mtag folder-tag 12 --remove genre:draft";
+
+const BATCH_AFTER_LONG_HELP: &str = "\
+INPUT JSON SCHEMA (all top-level arrays and inner fields except IDs are optional):
+  {
+    \"folder_tags\": [
+      {
+        \"folder_id\": 12,                     // required integer (from `mtag --json folders`)
+        \"is_series\": true,                   // optional bool (omitted = unchanged)
+        \"add\": [\"genre:scifi\", \"actor:A\"],   // optional string[] in `dimension:name` format
+        \"remove\": [\"tag:old\"],               // optional string[]
+        \"source\": \"ai\"                       // optional: \"manual\" (default) | \"ai\"
+      }
+    ],
+    \"file_tags\": [
+      {
+        \"file_id\": 104,                      // required integer (from `mtag --json list`)
+        \"add\": [\"scene:highlight\"],          // optional string[]
+        \"remove\": [],                        // optional string[]
+        \"source\": \"ai\"                       // optional: \"manual\" (default) | \"ai\"
+      }
+    ]
+  }
+
+JSON OUTPUT (`mtag --json batch ...`):
+  { \"files_updated\": 1, \"folders_updated\": 1 }
+
+EXAMPLES:
+  mtag --json batch --file updates.json
+  cat updates.json | mtag --json batch";
+
 #[derive(Parser, Debug)]
 #[command(
     name = "mtag",
     version,
-    about = "Minimal cross-platform, non-destructive multi-dimensional media tagger and explorer"
+    about = "Minimal cross-platform, non-destructive multi-dimensional media tagger and explorer",
+    after_long_help = MAIN_AFTER_LONG_HELP
 )]
 pub struct Cli {
     /// Custom data directory (stores SQLite database and thumbnails outside your media folders)
@@ -51,9 +142,11 @@ pub enum Commands {
     Roots,
 
     /// List all folders in the library tree (with series flags, counts, and tags)
+    #[command(after_long_help = FOLDERS_AFTER_LONG_HELP)]
     Folders,
 
     /// Apply batch file/folder tag and series updates from JSON (stdin or --file) in one transaction
+    #[command(after_long_help = BATCH_AFTER_LONG_HELP)]
     Batch {
         /// Optional JSON file path (reads from stdin if omitted)
         #[arg(short, long)]
@@ -61,6 +154,7 @@ pub enum Commands {
     },
 
     /// Query files using multi-dimensional tags (order-independent)
+    #[command(after_long_help = LIST_AFTER_LONG_HELP)]
     List {
         /// Filter by filename, path, or tag keyword
         #[arg(short, long)]
@@ -86,6 +180,7 @@ pub enum Commands {
     },
 
     /// Add or remove tags on a single file
+    #[command(after_long_help = TAG_AFTER_LONG_HELP)]
     Tag {
         /// Target file ID
         file_id: i64,
@@ -101,6 +196,7 @@ pub enum Commands {
     },
 
     /// Tag an entire folder (inherited by child files) or toggle series mode
+    #[command(after_long_help = FOLDER_TAG_AFTER_LONG_HELP)]
     FolderTag {
         /// Folder ID or absolute path
         target: String,

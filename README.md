@@ -27,9 +27,14 @@ mtag serve --open
 
 ## CLI Usage (Scripting & AI Automation)
 
+Run `mtag --help` or `mtag <command> --help` for full examples and JSON schemas.
+
 ```bash
+# List folder tree with series flags & tags as JSON
+mtag --json folders
+
 # List untagged files as JSON for AI workflows
-mtag list --untagged --limit 20 --json
+mtag --json list --untagged --limit 20
 
 # Combine arbitrary multi-dimensional tags (order-independent)
 mtag list --tag genre:historical --tag actor:A --exclude orientation:landscape
@@ -39,6 +44,9 @@ mtag tag 12 --add genre:historical --add actor:A --add actor:B --source ai
 
 # Mark a folder as a series and attach inherited folder-level tags
 mtag folder-tag "/path/to/videos/Westworld" --series true --add genre:scifi --add actor:A
+
+# Apply hundreds of tag/series updates in a single transaction (see `mtag batch --help`)
+mtag --json batch --file updates.json
 
 # Show library summary
 mtag stats
