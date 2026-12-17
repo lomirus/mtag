@@ -92,6 +92,76 @@ function hasActiveFilters() {
   );
 }
 
+// --- Browser History & URL state synchronization ---
+
+function buildUrlFromState() {
+  const params = new URLSearchParams();
+  if (state.folderId != null) params.set("folder", String(state.folderId));
+  if (state.mode === "untagged") params.set("mode", "untagged");
+  if (state.query.trim()) params.set("q", state.query.trim());
+  for (const tag of state.tagsAll) params.append("tag", tag);
+  for (const ex of state.tagsExclude) params.append("exclude", ex);
+  if (state.sortBy && state.sortBy !== "episode") params.set("sort", state.sortBy);
+  if (!state.collapseSeries) params.set("collapse", "0");
+  if (state.view === "grid") params.set("view", "grid");
+  const qs = params.toString();
+  return qs ? `/?${qs}` : "/";
+}
+
+function syncUrl({ replace = false } = {}) {
+  const target = buildUrlFromState();
+  const current = window.location.pathname + window.location.search;
+  if (current === target) return;
+  if (replace) {
+    history.replaceState(null, "", target);
+  } else {
+    history.pushState(null, "", target);
+  }
+}
+
+function expandAncestorsFor(folderId) {
+  if (folderId == null) return;
+  let cur = state.folders.find((f) => f.id === folderId);
+  while (cur && cur.parent_id != null) {
+    state.expandedFolders.add(cur.parent_id);
+    cur = state.folders.find((f) => f.id === cur.parent_id);
+  }
+}
+
+function applyStateFromUrl() {
+  const params = new URLSearchParams(window.location.search);
+  const fRaw = params.get("folder");
+  const fid = fRaw !== null && fRaw !== "" && !Number.isNaN(Number(fRaw)) ? Number(fRaw) : null;
+  state.folderId = fid;
+
+  const modeRaw = params.get("mode");
+  if (modeRaw === "untagged") {
+    state.mode = "untagged";
+  } else if (fid != null) {
+    state.mode = "folder";
+  } else {
+    state.mode = "all";
+  }
+
+  state.query = params.get("q") || "";
+  state.tagsAll = params.getAll("tag").filter(Boolean);
+  state.tagsExclude = params.getAll("exclude").filter(Boolean);
+  state.sortBy = params.get("sort") || "episode";
+  state.collapseSeries = params.get("collapse") !== "0";
+  state.view = params.get("view") === "grid" ? "grid" : "list";
+  state.selectedFileId = null;
+  state.selectedFile = null;
+
+  // Sync topbar controls
+  $("search-input").value = state.query;
+  $("sort-select").value = state.sortBy;
+  $("chk-collapse-series").checked = state.collapseSeries;
+  $("btn-view-list").classList.toggle("active", state.view === "list");
+  $("btn-view-grid").classList.toggle("active", state.view === "grid");
+
+  expandAncestorsFor(state.folderId);
+}
+
 // --- Data loading ---
 
 async function loadSettings() {
@@ -123,6 +193,7 @@ async function refreshMeta() {
       state.expandedFolders.add(f.id);
     }
   }
+  expandAncestorsFor(state.folderId);
 
   $("stat-all").textContent = stats.file_count;
   $("stat-untagged").textContent = stats.untagged_count;
@@ -328,6 +399,7 @@ function renderBreadcrumbs() {
         state.mode = "all";
         state.selectedFileId = null;
         state.selectedFile = null;
+        syncUrl();
         renderFolderTree();
         refreshContent();
       } else {
@@ -372,12 +444,14 @@ function renderActiveFiltersBar() {
         state.query = "";
         $("search-input").value = "";
       }
+      syncUrl();
       refreshContent();
     });
   });
   bar.querySelectorAll("[data-clear-inc]").forEach((b) => {
     b.addEventListener("click", () => {
       state.tagsAll = state.tagsAll.filter((tag) => tag !== b.dataset.clearInc);
+      syncUrl();
       renderTagFacets();
       refreshContent();
     });
@@ -385,6 +459,7 @@ function renderActiveFiltersBar() {
   bar.querySelectorAll("[data-clear-exc]").forEach((b) => {
     b.addEventListener("click", () => {
       state.tagsExclude = state.tagsExclude.filter((tag) => tag !== b.dataset.clearExc);
+      syncUrl();
       renderTagFacets();
       refreshContent();
     });
@@ -887,6 +962,7 @@ function renderSettingsRoots() {
       state.mode = "all";
       state.selectedFileId = null;
       state.selectedFile = null;
+      syncUrl({ replace: true });
       await refreshAll();
     });
   });
@@ -909,11 +985,8 @@ function enterFolder(folderId) {
   state.folderId = folderId;
   state.selectedFileId = null;
   state.selectedFile = null;
-  let cur = state.folders.find((f) => f.id === folderId);
-  while (cur && cur.parent_id != null) {
-    state.expandedFolders.add(cur.parent_id);
-    cur = state.folders.find((f) => f.id === cur.parent_id);
-  }
+  expandAncestorsFor(folderId);
+  syncUrl();
   renderFolderTree();
   refreshContent();
 }
@@ -934,6 +1007,7 @@ function toggleTagInclude(full) {
   } else {
     state.tagsAll.push(full);
   }
+  syncUrl();
   renderTagFacets();
   refreshContent();
 }
@@ -945,6 +1019,7 @@ function toggleTagExclude(full) {
   } else {
     state.tagsExclude.push(full);
   }
+  syncUrl();
   renderTagFacets();
   refreshContent();
 }
@@ -955,6 +1030,7 @@ function clearAllFilters() {
   state.tagsAll = [];
   state.tagsExclude = [];
   if (state.mode === "untagged") state.mode = state.folderId ? "folder" : "all";
+  syncUrl();
   renderTagFacets();
   refreshContent();
 }
@@ -1225,6 +1301,7 @@ function initEvents() {
       state.folderId = null;
       state.selectedFileId = null;
       state.selectedFile = null;
+      syncUrl();
       renderFolderTree();
       refreshContent();
     });
@@ -1235,17 +1312,20 @@ function initEvents() {
     state.query = e.target.value;
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
+      syncUrl({ replace: true });
       refreshContent();
     }, 180);
   });
 
   $("sort-select").addEventListener("change", (e) => {
     state.sortBy = e.target.value;
+    syncUrl({ replace: true });
     refreshContent();
   });
 
   $("chk-collapse-series").addEventListener("change", (e) => {
     state.collapseSeries = e.target.checked;
+    syncUrl({ replace: true });
     refreshContent();
   });
 
@@ -1253,6 +1333,7 @@ function initEvents() {
     state.view = "list";
     $("btn-view-list").classList.add("active");
     $("btn-view-grid").classList.remove("active");
+    syncUrl({ replace: true });
     renderContentArea();
   });
 
@@ -1260,7 +1341,15 @@ function initEvents() {
     state.view = "grid";
     $("btn-view-grid").classList.add("active");
     $("btn-view-list").classList.remove("active");
+    syncUrl({ replace: true });
     renderContentArea();
+  });
+
+  window.addEventListener("popstate", () => {
+    applyStateFromUrl();
+    renderFolderTree();
+    renderTagFacets();
+    refreshContent();
   });
 
   $("btn-add-root").addEventListener("click", openScanModal);
@@ -1340,6 +1429,7 @@ function initEvents() {
 
 applyStaticI18n();
 syncLanguageSelect();
+applyStateFromUrl();
 initEvents();
 loadSettings()
   .then(() => refreshAll())
