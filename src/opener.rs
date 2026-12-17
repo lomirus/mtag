@@ -1,6 +1,17 @@
 use anyhow::{Result, anyhow};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// Open native OS folder picker dialog (Windows IFileOpenDialog / macOS NSOpenPanel / Linux XDG Portal)
+pub fn pick_folder(initial_dir: Option<&Path>) -> Option<PathBuf> {
+    let mut dialog = rfd::FileDialog::new();
+    if let Some(dir) = initial_dir {
+        if dir.is_dir() {
+            dialog = dialog.set_directory(dir);
+        }
+    }
+    dialog.pick_folder()
+}
 
 /// 使用操作系统默认程序打开媒体文件（如 PotPlayer / MPV / VLC / IINA）
 pub fn open_with_system(path: &Path) -> Result<()> {

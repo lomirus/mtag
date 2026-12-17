@@ -1,6 +1,6 @@
 use crate::config::AppPaths;
 use crate::db::{AppSettings, Database, FileFilter};
-use crate::opener::{open_with_system, reveal_in_explorer};
+use crate::opener::{open_with_system, pick_folder, reveal_in_explorer};
 use crate::scanner::{ScanOptions, scan_directory};
 use anyhow::Result;
 use axum::body::Body;
@@ -51,6 +51,7 @@ pub async fn run_server(
     let app = Router::new()
         // Settings & stats & roots
         .route("/api/settings", get(api_get_settings).put(api_update_settings))
+        .route("/api/system/pick-folder", post(api_pick_folder))
         .route("/api/stats", get(api_stats))
         .route("/api/roots", get(api_list_roots))
         .route("/api/roots/scan", post(api_scan_root))
@@ -184,6 +185,29 @@ async fn api_update_settings(
     match db.update_settings(&req) {
         Ok(updated) => Json(updated).into_response(),
         Err(e) => err_response(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct PickFolderRequest {
+    initial_dir: Option<String>,
+}
+
+async fn api_pick_folder(body: Option<Json<PickFolderRequest>>) -> Response {
+    let initial = body
+        .and_then(|Json(req)| req.initial_dir)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+
+    let res = tokio::task::spawn_blocking(move || pick_folder(initial.as_deref())).await;
+    match res {
+        Ok(Some(path)) => Json(serde_json::json!({
+            "path": path.to_string_lossy().to_string()
+        }))
+        .into_response(),
+        Ok(None) => Json(serde_json::json!({ "path": null })).into_response(),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
 

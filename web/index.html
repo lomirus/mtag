@@ -117,13 +117,16 @@
         <p class="modal-desc" data-i18n="scanModalDesc">
           Enter a local directory path. mtag only reads your files and never writes extra files into your folders.
         </p>
-        <input
-          type="text"
-          id="input-scan-path"
-          class="text-input"
-          data-i18n-placeholder="scanPathPlaceholder"
-          placeholder="e.g. E:\Videos or /Users/name/Movies"
-        />
+        <div class="path-picker-row">
+          <input
+            type="text"
+            id="input-scan-path"
+            class="text-input"
+            data-i18n-placeholder="scanPathPlaceholder"
+            placeholder="e.g. E:\Videos or /Users/name/Movies"
+          />
+          <button type="button" class="btn-ghost path-browse-btn" id="btn-pick-folder" data-i18n="browseFolder">Browse…</button>
+        </div>
         <div class="modal-options">
           <label class="toggle-inline">
             <input type="checkbox" id="chk-scan-md5" checked />

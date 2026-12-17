@@ -924,6 +924,28 @@ function closeScanModal() {
   $("modal-scan").classList.add("hidden");
 }
 
+async function pickFolderIntoInput() {
+  const btn = $("btn-pick-folder");
+  btn.disabled = true;
+  btn.textContent = t("pickingFolder");
+  $("scan-modal-msg").textContent = "";
+  try {
+    const current = $("input-scan-path").value.trim();
+    const res = await api("/api/system/pick-folder", {
+      method: "POST",
+      body: JSON.stringify({ initial_dir: current || null }),
+    });
+    if (res && res.path) {
+      $("input-scan-path").value = res.path;
+    }
+  } catch (err) {
+    $("scan-modal-msg").textContent = err.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = t("browseFolder");
+  }
+}
+
 async function runScanFromModal() {
   const path = $("input-scan-path").value.trim();
   if (!path) {
@@ -1046,6 +1068,7 @@ function initEvents() {
   $("btn-add-root").addEventListener("click", openScanModal);
   $("btn-close-scan").addEventListener("click", closeScanModal);
   $("btn-cancel-scan").addEventListener("click", closeScanModal);
+  $("btn-pick-folder").addEventListener("click", pickFolderIntoInput);
   $("btn-confirm-scan").addEventListener("click", runScanFromModal);
   $("input-scan-path").addEventListener("keydown", (e) => {
     if (e.key === "Enter") runScanFromModal();
