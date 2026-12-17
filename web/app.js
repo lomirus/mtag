@@ -20,6 +20,7 @@ const state = {
   expandedMoreDims: new Set(), // `${rootId}:${dim}` -> show all items beyond initial cap
   tags: [],
   facetTags: null,
+  dimToneMap: new Map(),
   rootRules: [],
   lastCheckReport: null,
   statusClickHandler: null,
@@ -107,6 +108,34 @@ function formatTagFullLabel(full) {
     return `${formatDimLabel(dim)}:${formatTagValueLabel(dim, name)}`;
   }
   return full;
+}
+
+const DIM_TONE_COUNT = 8;
+
+function rebuildDimToneMap(tags) {
+  const map = new Map();
+  const dims = [];
+  for (const tag of tags || []) {
+    if (tag.dimension && tag.dimension !== "@aspect" && !dims.includes(tag.dimension)) {
+      dims.push(tag.dimension);
+    }
+  }
+  dims.forEach((dim, idx) => {
+    map.set(dim, idx % DIM_TONE_COUNT);
+  });
+  state.dimToneMap = map;
+}
+
+function getDimToneClass(dim) {
+  if (!dim || dim === "@aspect") return "dim-tone-7";
+  if (state.dimToneMap.has(dim)) {
+    return `dim-tone-${state.dimToneMap.get(dim)}`;
+  }
+  let hash = 0;
+  for (let i = 0; i < dim.length; i++) {
+    hash = (hash * 31 + dim.charCodeAt(i)) >>> 0;
+  }
+  return `dim-tone-${hash % DIM_TONE_COUNT}`;
 }
 
 function formatSize(bytes) {
@@ -357,6 +386,7 @@ async function refreshMeta() {
   state.stats = stats;
   state.folders = folders;
   state.tags = tags;
+  rebuildDimToneMap(tags);
   state.rootRules = Array.isArray(rules) ? rules : [];
 
   if (state.folderId != null && !folders.some((f) => f.id === state.folderId)) {
@@ -741,10 +771,13 @@ function renderTagFacets() {
     }
 
     const dimLabel = formatDimLabel(dim);
+    const toneCls = getDimToneClass(dim);
+    const dotHtml = dim !== "@aspect" ? `<span class="dim-color-dot ${toneCls}"></span>` : "";
     parts.push(`
       <div class="dim-group" data-dim="${escapeHtml(dim)}">
         <button type="button" class="dim-group-toggle" data-toggle-dim="${escapeHtml(dim)}" aria-expanded="${collapsed ? "false" : "true"}">
           <span class="dim-caret">${collapsed ? "▸" : "▾"}</span>
+          ${dotHtml}
           <span class="dim-name" title="${escapeHtml(dimLabel)}">${escapeHtml(dimLabel)}</span>
           <span class="dim-active-dot ${activeTotal > 0 ? "" : "hidden"} ${incCount === 0 && excCount > 0 ? "has-exclude" : ""}">${activeTotal > 0 ? activeTotal : ""}</span>
           <span class="muted-count">${list.length}</span>
@@ -990,7 +1023,7 @@ function renderTagInlineHtml(tags) {
   return `<div class="tag-inline-list">${tags
     .map(
       (tag) =>
-        `<span class="tag-badge ${tag.inherited ? "inherited" : ""} ${tag.source === "ai" ? "ai" : ""}" title="${escapeHtml(tag.full)}">${escapeHtml(tag.full)}</span>`
+        `<span class="tag-badge ${getDimToneClass(tag.dimension)} ${tag.inherited ? "inherited" : ""}" title="${escapeHtml(tag.full)}">${escapeHtml(tag.name)}</span>`
     )
     .join("")}</div>`;
 }
@@ -1370,9 +1403,9 @@ function renderInspector() {
       ? f.tags
           .map(
             (tag) => `
-          <span class="tag-removable ${tag.inherited ? "inherited" : ""}" title="${escapeHtml(tag.inherited ? t("inheritedTitle") : t("tagSourceTitle", { source: tag.source }))}">
+          <span class="tag-removable ${getDimToneClass(tag.dimension)} ${tag.inherited ? "inherited" : ""}" title="${escapeHtml(tag.inherited ? t("inheritedTitle") : t("tagSourceTitle", { source: tag.source }))}">
             <span>${escapeHtml(tag.full)}</span>
-            ${tag.inherited ? `<span style="font-size:10px;">${escapeHtml(t("inheritedBadge"))}</span>` : `<button type="button" data-rm-file-tag="${tag.id}" title="${escapeHtml(t("removeTagTitle"))}">&times;</button>`}
+            ${tag.inherited ? `<span style="font-size:10px;opacity:0.75;">${escapeHtml(t("inheritedBadge"))}</span>` : `<button type="button" data-rm-file-tag="${tag.id}" title="${escapeHtml(t("removeTagTitle"))}">&times;</button>`}
           </span>
         `
           )
@@ -1464,9 +1497,9 @@ function renderInspector() {
       ? folder.tags
           .map(
             (tag) => `
-          <span class="tag-removable ${tag.inherited ? "inherited" : ""}">
+          <span class="tag-removable ${getDimToneClass(tag.dimension)} ${tag.inherited ? "inherited" : ""}">
             <span>${escapeHtml(tag.full)}</span>
-            ${tag.inherited ? `<span style="font-size:10px;">${escapeHtml(t("inheritedBadge"))}</span>` : `<button type="button" data-rm-folder-tag="${tag.id}">&times;</button>`}
+            ${tag.inherited ? `<span style="font-size:10px;opacity:0.75;">${escapeHtml(t("inheritedBadge"))}</span>` : `<button type="button" data-rm-folder-tag="${tag.id}">&times;</button>`}
           </span>
         `
           )

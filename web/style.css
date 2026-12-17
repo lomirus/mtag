@@ -637,6 +637,24 @@ body.resizing * {
   white-space: nowrap;
 }
 
+.dim-color-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--tone-dot, var(--text-muted));
+}
+
+/* Muted per-dimension palette (zero-collision across up to 8 dimensions) */
+.dim-tone-0 { --tone-bg: #eff6ff; --tone-border: #bfdbfe; --tone-text: #1d4ed8; --tone-dot: #3b82f6; }
+.dim-tone-1 { --tone-bg: #ecfdf5; --tone-border: #a7f3d0; --tone-text: #047857; --tone-dot: #10b981; }
+.dim-tone-2 { --tone-bg: #f5f3ff; --tone-border: #ddd6fe; --tone-text: #6d28d9; --tone-dot: #8b5cf6; }
+.dim-tone-3 { --tone-bg: #fffbeb; --tone-border: #fde68a; --tone-text: #b45309; --tone-dot: #f59e0b; }
+.dim-tone-4 { --tone-bg: #fff1f2; --tone-border: #fecdd3; --tone-text: #be123c; --tone-dot: #f43f5e; }
+.dim-tone-5 { --tone-bg: #ecfeff; --tone-border: #a5f3fc; --tone-text: #0e7490; --tone-dot: #06b6d4; }
+.dim-tone-6 { --tone-bg: #fff7ed; --tone-border: #fed7aa; --tone-text: #c2410c; --tone-dot: #f97316; }
+.dim-tone-7 { --tone-bg: #f8fafc; --tone-border: #cbd5e1; --tone-text: #475569; --tone-dot: #64748b; }
+
 .dim-active-dot {
   font-size: 10.5px;
   padding: 0 5px;
@@ -934,21 +952,14 @@ body.resizing * {
   padding: 1px 7px;
   border-radius: 4px;
   font-size: 11px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
-  color: var(--text-secondary);
+  background: var(--tone-bg, var(--bg-subtle));
+  border: 1px solid var(--tone-border, var(--border));
+  color: var(--tone-text, var(--text-secondary));
   white-space: nowrap;
 }
 
 .tag-badge.inherited {
   border-style: dashed;
-  color: var(--text-muted);
-}
-
-.tag-badge.ai {
-  background: #f5f3ff;
-  border-color: #ddd6fe;
-  color: #5b21b6;
 }
 
 /* 网格视图（保持克制留白） */
@@ -1160,13 +1171,13 @@ body.resizing * {
   padding: 3px 8px;
   border-radius: 4px;
   font-size: 12px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
+  background: var(--tone-bg, var(--bg-subtle));
+  border: 1px solid var(--tone-border, var(--border));
+  color: var(--tone-text, var(--text));
 }
 
 .tag-removable.inherited {
   border-style: dashed;
-  color: var(--text-muted);
 }
 
 .tag-removable button {
