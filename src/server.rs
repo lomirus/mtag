@@ -409,7 +409,16 @@ async fn api_scan_root(State(state): State<AppState>, Json(req): Json<ScanReques
             (vec![pb], rid)
         } else if let Some(rid) = req.root_id {
             match db.get_root(rid) {
-                Ok(Some(r)) => (vec![PathBuf::from(r.path)], Some(rid)),
+                Ok(Some(r)) => {
+                    let pb = PathBuf::from(&r.path);
+                    if !pb.is_dir() {
+                        return err_response(
+                            StatusCode::BAD_REQUEST,
+                            format!("Directory does not exist: {}", r.path),
+                        );
+                    }
+                    (vec![pb], Some(rid))
+                }
                 Ok(None) => return err_response(StatusCode::NOT_FOUND, "Root directory not found"),
                 Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
             }

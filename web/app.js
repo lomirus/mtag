@@ -1552,7 +1552,7 @@ async function runScanFromModal() {
       syncUrl();
       await refreshAll();
     }
-    startScanPolling();
+    startScanPolling(true);
   } catch (err) {
     $("scan-modal-msg").textContent = err.message;
   } finally {
@@ -1641,13 +1641,20 @@ async function pollScanStatusOnce() {
   }
 }
 
-function startScanPolling() {
-  if (state.scanPollTimer) clearInterval(state.scanPollTimer);
+async function startScanPolling(expectResult = false) {
+  if (state.scanPollTimer) {
+    clearInterval(state.scanPollTimer);
+    state.scanPollTimer = null;
+  }
   state.scanRefreshTick = 0;
-  pollScanStatusOnce();
+  if (expectResult) {
+    state.lastScanRunning = true;
+  }
+  const stillRunning = await pollScanStatusOnce();
+  if (!stillRunning) return;
   state.scanPollTimer = setInterval(async () => {
-    const stillRunning = await pollScanStatusOnce();
-    if (!stillRunning && state.scanPollTimer) {
+    const running = await pollScanStatusOnce();
+    if (!running && state.scanPollTimer) {
       clearInterval(state.scanPollTimer);
       state.scanPollTimer = null;
     }
@@ -1922,7 +1929,7 @@ function initEvents() {
           generate_thumbs: false,
         }),
       });
-      startScanPolling();
+      startScanPolling(true);
     } catch (err) {
       setStatus(t("statusRescanFailed", { err: err.message }));
     }
