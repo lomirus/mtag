@@ -83,6 +83,9 @@ button, input, select {
 }
 
 .brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   font-weight: 600;
   font-size: 14px;
   letter-spacing: 0.02em;
@@ -91,6 +94,13 @@ button, input, select {
   padding: 4px 6px;
   border-radius: var(--radius);
   flex-shrink: 0;
+  user-select: none;
+}
+
+.brand-icon {
+  display: block;
+  border-radius: 4px;
+  -webkit-user-drag: none;
 }
 
 .brand:hover {

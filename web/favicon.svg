@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="#2563EB"/>
+  <!-- Secondary stacked tag shadow for multi-dimensional tagging -->
+  <path
+    d="M24 14 H36.2 C37.8 14 39.3 14.6 40.4 15.8 L51.4 26.8 C53.7 29.1 53.7 32.9 51.4 35.2 L41.2 45.4 C38.9 47.7 35.1 47.7 32.8 45.4 L21.8 34.4 C20.6 33.3 20 31.8 20 30.2 V18 C20 15.8 21.8 14 24 14 Z"
+    fill="#FFFFFF"
+    fill-opacity="0.32"
+  />
+  <!-- Primary tag -->
+  <path
+    d="M17.5 18.5 H29.7 C31.3 18.5 32.8 19.1 33.9 20.3 L45.2 31.6 C47.5 33.9 47.5 37.7 45.2 40 L35 50.2 C32.7 52.5 28.9 52.5 26.6 50.2 L15.3 38.9 C14.1 37.8 13.5 36.3 13.5 34.7 V22.5 C13.5 20.3 15.3 18.5 17.5 18.5 Z"
+    fill="#FFFFFF"
+  />
+  <!-- Tag hole -->
+  <circle cx="22.5" cy="27.5" r="3.6" fill="#2563EB"/>
+</svg>
