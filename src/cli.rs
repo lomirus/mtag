@@ -50,6 +50,16 @@ pub enum Commands {
     /// List all mounted root directories
     Roots,
 
+    /// List all folders in the library tree (with series flags, counts, and tags)
+    Folders,
+
+    /// Apply batch file/folder tag and series updates from JSON (stdin or --file) in one transaction
+    Batch {
+        /// Optional JSON file path (reads from stdin if omitted)
+        #[arg(short, long)]
+        file: Option<PathBuf>,
+    },
+
     /// Query files using multi-dimensional tags (order-independent)
     List {
         /// Filter by filename, path, or tag keyword

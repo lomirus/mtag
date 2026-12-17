@@ -9,7 +9,7 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::UNIX_EPOCH;
 use walkdir::WalkDir;
 
@@ -173,159 +173,194 @@ pub fn scan_directory(
         st.total += discovered_files.len();
     }
 
-    let mut seen_ids: HashSet<i64> = HashSet::with_capacity(discovered_files.len());
+    let seen_ids: Mutex<HashSet<i64>> = Mutex::new(HashSet::with_capacity(discovered_files.len()));
+    let folder_cache = Mutex::new(folder_cache);
+    let next_idx = AtomicUsize::new(0);
+    let report_mutex = Mutex::new(report);
+    let worker_count = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 6))
+        .unwrap_or(4);
 
-    // Phase 2: process each file without holding DB lock during heavy I/O
-    for item in discovered_files {
-        if cancel.load(Ordering::Relaxed) {
-            report.cancelled = true;
-            break;
-        }
-
-        let rel_path = normalize_rel_path(&item.rel_path_buf);
-        let parent_rel = item
-            .rel_path_buf
-            .parent()
-            .unwrap_or_else(|| Path::new(""));
-        let filename = item
-            .abs_path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| rel_path.clone());
-
-        if let Some(p) = progress {
-            let mut st = p.lock().unwrap();
-            st.current_file = filename.clone();
-        }
-
-        // Fast check under short DB lock
-        let (folder_id, unchanged_hit) = {
-            let db = db_mutex.lock().unwrap();
-            let fid = ensure_folder_chain(&db, root_id, parent_rel, &mut folder_cache)?;
-            let hit = db.touch_unchanged_file(root_id, fid, &rel_path, item.size, item.mtime)?;
-            (fid, hit)
-        };
-
-        if let Some((existing_id, existing_md5)) = unchanged_hit {
-            seen_ids.insert(existing_id);
-
-            if opts.compute_md5 && existing_md5.is_none() {
-                match compute_md5_cancellable(&item.abs_path, cancel)? {
-                    Some(hash) => {
-                        let db = db_mutex.lock().unwrap();
-                        let _ = db.update_file_md5(existing_id, &hash);
-                    }
-                    None => {
-                        report.cancelled = true;
+    // Phase 2: process files in parallel worker threads (greatly speeds up ffprobe on large libraries)
+    std::thread::scope(|s| {
+        for _ in 0..worker_count {
+            s.spawn(|| {
+                loop {
+                    if cancel.load(Ordering::Relaxed) {
+                        report_mutex.lock().unwrap().cancelled = true;
                         break;
                     }
-                }
-            }
-            if opts.generate_thumbs && item.media_type == "video" {
-                let thumb_path = thumbs_dir.join(format!("{}.jpg", existing_id));
-                if !thumb_path.exists() {
-                    let _ = generate_video_thumbnail(&item.abs_path, &thumb_path, None);
-                }
-            }
+                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                    if idx >= discovered_files.len() {
+                        break;
+                    }
+                    let item = &discovered_files[idx];
 
-            report.unchanged += 1;
-            if let Some(p) = progress {
-                let mut st = p.lock().unwrap();
-                st.processed += 1;
-                st.unchanged += 1;
-            }
-            continue;
-        }
+                    let rel_path = normalize_rel_path(&item.rel_path_buf);
+                    let parent_rel = item
+                        .rel_path_buf
+                        .parent()
+                        .unwrap_or_else(|| Path::new(""));
+                    let filename = item
+                        .abs_path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| rel_path.clone());
 
-        let episode_num = extract_episode_num(&filename);
+                    if let Some(p) = progress {
+                        let mut st = p.lock().unwrap();
+                        st.current_file = filename.clone();
+                    }
 
-        let md5 = if opts.compute_md5 {
-            match compute_md5_cancellable(&item.abs_path, cancel)? {
-                Some(h) => Some(h),
-                None => {
-                    report.cancelled = true;
-                    break;
-                }
-            }
-        } else {
-            None
-        };
+                    // Fast check under short DB lock
+                    let folder_and_hit = {
+                        let db = db_mutex.lock().unwrap();
+                        let mut fc = folder_cache.lock().unwrap();
+                        match ensure_folder_chain(&db, root_id, parent_rel, &mut fc) {
+                            Ok(fid) => db
+                                .touch_unchanged_file(root_id, fid, &rel_path, item.size, item.mtime)
+                                .ok()
+                                .map(|hit| (fid, hit)),
+                            Err(_) => None,
+                        }
+                    };
+                    let Some((folder_id, unchanged_hit)) = folder_and_hit else {
+                        continue;
+                    };
 
-        if let Some(ref hash) = md5 {
-            let relocated_id = {
-                let db = db_mutex.lock().unwrap();
-                db.try_relocate_by_md5(
-                    hash,
-                    item.size,
-                    root_id,
-                    folder_id,
-                    &rel_path,
-                    &filename,
-                    item.mtime,
-                    episode_num,
-                )?
-            };
-            if let Some(rid) = relocated_id {
-                seen_ids.insert(rid);
-                if opts.generate_thumbs && item.media_type == "video" {
-                    let thumb_path = thumbs_dir.join(format!("{}.jpg", rid));
-                    if !thumb_path.exists() {
-                        let _ = generate_video_thumbnail(&item.abs_path, &thumb_path, None);
+                    if let Some((existing_id, existing_md5)) = unchanged_hit {
+                        seen_ids.lock().unwrap().insert(existing_id);
+
+                        if opts.compute_md5 && existing_md5.is_none() {
+                            match compute_md5_cancellable(&item.abs_path, cancel) {
+                                Ok(Some(hash)) => {
+                                    let db = db_mutex.lock().unwrap();
+                                    let _ = db.update_file_md5(existing_id, &hash);
+                                }
+                                Ok(None) => {
+                                    report_mutex.lock().unwrap().cancelled = true;
+                                    break;
+                                }
+                                Err(_) => {}
+                            }
+                        }
+                        if opts.generate_thumbs && item.media_type == "video" {
+                            let thumb_path = thumbs_dir.join(format!("{}.jpg", existing_id));
+                            if !thumb_path.exists() {
+                                let _ = generate_video_thumbnail(&item.abs_path, &thumb_path, None);
+                            }
+                        }
+
+                        report_mutex.lock().unwrap().unchanged += 1;
+                        if let Some(p) = progress {
+                            let mut st = p.lock().unwrap();
+                            st.processed += 1;
+                            st.unchanged += 1;
+                        }
+                        continue;
+                    }
+
+                    let episode_num = extract_episode_num(&filename);
+
+                    let md5 = if opts.compute_md5 {
+                        match compute_md5_cancellable(&item.abs_path, cancel) {
+                            Ok(Some(h)) => Some(h),
+                            Ok(None) => {
+                                report_mutex.lock().unwrap().cancelled = true;
+                                break;
+                            }
+                            Err(_) => None,
+                        }
+                    } else {
+                        None
+                    };
+
+                    if let Some(ref hash) = md5 {
+                        let relocated_id = {
+                            let db = db_mutex.lock().unwrap();
+                            db.try_relocate_by_md5(
+                                hash,
+                                item.size,
+                                root_id,
+                                folder_id,
+                                &rel_path,
+                                &filename,
+                                item.mtime,
+                                episode_num,
+                            )
+                            .ok()
+                            .flatten()
+                        };
+                        if let Some(rid) = relocated_id {
+                            seen_ids.lock().unwrap().insert(rid);
+                            if opts.generate_thumbs && item.media_type == "video" {
+                                let thumb_path = thumbs_dir.join(format!("{}.jpg", rid));
+                                if !thumb_path.exists() {
+                                    let _ = generate_video_thumbnail(&item.abs_path, &thumb_path, None);
+                                }
+                            }
+                            report_mutex.lock().unwrap().relocated += 1;
+                            if let Some(p) = progress {
+                                let mut st = p.lock().unwrap();
+                                st.processed += 1;
+                                st.relocated += 1;
+                            }
+                            continue;
+                        }
+                    }
+
+                    if cancel.load(Ordering::Relaxed) {
+                        report_mutex.lock().unwrap().cancelled = true;
+                        break;
+                    }
+
+                    // Run ffprobe concurrently outside DB lock
+                    let media_meta = probe_media(&item.abs_path);
+                    let input = UpsertFileInput {
+                        root_id,
+                        folder_id,
+                        rel_path,
+                        filename,
+                        ext: item.ext.clone(),
+                        media_type: item.media_type.to_string(),
+                        size: item.size,
+                        mtime: item.mtime,
+                        md5,
+                        width: media_meta.width,
+                        height: media_meta.height,
+                        duration_sec: media_meta.duration_sec,
+                        video_codec: media_meta.video_codec,
+                        audio_codec: media_meta.audio_codec,
+                        episode_num,
+                    };
+
+                    let file_id = {
+                        let db = db_mutex.lock().unwrap();
+                        db.upsert_file(&input).ok()
+                    };
+                    let Some(file_id) = file_id else {
+                        continue;
+                    };
+                    seen_ids.lock().unwrap().insert(file_id);
+
+                    if opts.generate_thumbs && item.media_type == "video" {
+                        let thumb_path = thumbs_dir.join(format!("{}.jpg", file_id));
+                        let _ = generate_video_thumbnail(&item.abs_path, &thumb_path, media_meta.duration_sec);
+                    }
+
+                    report_mutex.lock().unwrap().added += 1;
+                    if let Some(p) = progress {
+                        let mut st = p.lock().unwrap();
+                        st.processed += 1;
+                        st.added += 1;
                     }
                 }
-                report.relocated += 1;
-                if let Some(p) = progress {
-                    let mut st = p.lock().unwrap();
-                    st.processed += 1;
-                    st.relocated += 1;
-                }
-                continue;
-            }
+            });
         }
+    });
 
-        if cancel.load(Ordering::Relaxed) {
-            report.cancelled = true;
-            break;
-        }
-
-        // Run ffprobe outside DB lock
-        let media_meta = probe_media(&item.abs_path);
-        let input = UpsertFileInput {
-            root_id,
-            folder_id,
-            rel_path,
-            filename,
-            ext: item.ext,
-            media_type: item.media_type.to_string(),
-            size: item.size,
-            mtime: item.mtime,
-            md5,
-            width: media_meta.width,
-            height: media_meta.height,
-            duration_sec: media_meta.duration_sec,
-            video_codec: media_meta.video_codec,
-            audio_codec: media_meta.audio_codec,
-            episode_num,
-        };
-
-        let file_id = {
-            let db = db_mutex.lock().unwrap();
-            db.upsert_file(&input)?
-        };
-        seen_ids.insert(file_id);
-
-        if opts.generate_thumbs && item.media_type == "video" {
-            let thumb_path = thumbs_dir.join(format!("{}.jpg", file_id));
-            let _ = generate_video_thumbnail(&item.abs_path, &thumb_path, media_meta.duration_sec);
-        }
-
-        report.added += 1;
-        if let Some(p) = progress {
-            let mut st = p.lock().unwrap();
-            st.processed += 1;
-            st.added += 1;
-        }
-    }
+    let mut report = report_mutex.into_inner().unwrap();
+    let seen_ids = seen_ids.into_inner().unwrap();
 
     // Only prune missing files & empty folders if scan completed without cancellation
     if !report.cancelled {

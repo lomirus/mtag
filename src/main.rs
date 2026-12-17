@@ -10,8 +10,9 @@ use anyhow::{Result, anyhow};
 use clap::Parser;
 use cli::{Cli, Commands};
 use config::{AppPaths, normalize_abs_path};
-use db::{Database, FileFilter};
+use db::{BatchOp, Database, FileFilter};
 use scanner::{ScanOptions, scan_directory};
+use std::io::Read;
 use std::path::PathBuf;
 
 #[tokio::main]
@@ -74,6 +75,52 @@ async fn main() -> Result<()> {
                 for r in roots {
                     println!("[#{}] {}  ({} files)  {}", r.id, r.name, r.file_count, r.path);
                 }
+            }
+        }
+
+        Commands::Folders => {
+            let db = Database::open(&paths.db_path)?;
+            let folders = db.list_folder_tree()?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&folders)?);
+            } else if folders.is_empty() {
+                println!("No folders yet.");
+            } else {
+                for f in folders {
+                    let s = if f.is_series { "[series]" } else { "        " };
+                    let t: Vec<&str> = f.tags.iter().map(|b| b.full.as_str()).collect();
+                    let label = if f.rel_path.is_empty() { &f.name } else { &f.rel_path };
+                    println!(
+                        "[#{}] {} ({:>4}) {}  tags: {}",
+                        f.id,
+                        s,
+                        f.file_count,
+                        label,
+                        if t.is_empty() { "-".to_string() } else { t.join(", ") }
+                    );
+                }
+            }
+        }
+
+        Commands::Batch { file } => {
+            let raw = match file {
+                Some(p) => std::fs::read_to_string(&p)?,
+                None => {
+                    let mut buf = String::new();
+                    std::io::stdin().read_to_string(&mut buf)?;
+                    buf
+                }
+            };
+            let op: BatchOp = serde_json::from_str(&raw)?;
+            let mut db = Database::open(&paths.db_path)?;
+            let res = db.apply_batch(&op)?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else {
+                println!(
+                    "Batch applied -> folders_updated: {}, files_updated: {}",
+                    res.folders_updated, res.files_updated
+                );
             }
         }
 

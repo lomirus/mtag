@@ -162,6 +162,47 @@ impl Default for AppSettings {
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct BatchOp {
+    #[serde(default)]
+    pub file_tags: Vec<BatchFileTagOp>,
+    #[serde(default)]
+    pub folder_tags: Vec<BatchFolderTagOp>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BatchFileTagOp {
+    pub file_id: i64,
+    #[serde(default)]
+    pub add: Vec<String>,
+    #[serde(default)]
+    pub remove: Vec<String>,
+    #[serde(default = "default_source_manual")]
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BatchFolderTagOp {
+    pub folder_id: i64,
+    #[serde(default)]
+    pub add: Vec<String>,
+    #[serde(default)]
+    pub remove: Vec<String>,
+    pub is_series: Option<bool>,
+    #[serde(default = "default_source_manual")]
+    pub source: String,
+}
+
+fn default_source_manual() -> String {
+    "manual".to_string()
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct BatchResult {
+    pub files_updated: usize,
+    pub folders_updated: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct UpsertFileInput {
     pub root_id: i64,
@@ -287,9 +328,8 @@ impl Database {
                 "ALTER TABLE folders ADD COLUMN series_override INTEGER NOT NULL DEFAULT 0",
                 [],
             )?;
+            let _ = self.auto_detect_series_folders(None);
         }
-        // Re-evaluate non-overridden folders with latest detection rules (fast in-memory pass)
-        let _ = self.auto_detect_series_folders(None);
         Ok(())
     }
 
@@ -743,9 +783,54 @@ impl Database {
         Ok(())
     }
 
-    /// 清理不再存在且无任何文件（非根目录）的空孤儿文件夹
+    /// Prune folders that no longer exist on disk (and have no active files),
+    /// plus empty non-series folders with no tags/children.
     pub fn prune_empty_folders(&self, root_id: i64) -> Result<usize> {
-        let mut total_deleted = 0;
+        let root_path: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT path FROM roots WHERE id = ?1",
+                params![root_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(root_path) = root_path else {
+            return Ok(0);
+        };
+
+        let mut total_deleted = 0usize;
+
+        // 1. Delete folders whose physical directory no longer exists on disk and hold no active files
+        // Sort deepest-first so children are removed cleanly before parents
+        let mut stmt = self.conn.prepare(
+            "SELECT id, rel_path FROM folders
+             WHERE root_id = ?1
+               AND rel_path != ''
+               AND id NOT IN (SELECT DISTINCT folder_id FROM files WHERE missing = 0)
+             ORDER BY LENGTH(rel_path) DESC",
+        )?;
+        let candidates: Vec<(i64, String)> = stmt
+            .query_map(params![root_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(stmt);
+
+        for (fid, rel_path) in candidates {
+            let abs = join_root_rel(&root_path, &rel_path);
+            if !abs.is_dir() {
+                let has_child: i64 = self.conn.query_row(
+                    "SELECT COUNT(*) FROM folders WHERE parent_id = ?1",
+                    params![fid],
+                    |r| r.get(0),
+                )?;
+                if has_child == 0 {
+                    total_deleted += self
+                        .conn
+                        .execute("DELETE FROM folders WHERE id = ?1", params![fid])?;
+                }
+            }
+        }
+
+        // 2. Also prune remaining empty non-series, untagged leaf folders
         loop {
             let deleted = self.conn.execute(
                 "DELETE FROM folders
@@ -763,6 +848,94 @@ impl Database {
             }
         }
         Ok(total_deleted)
+    }
+
+    /// Execute hundreds of file/folder tag & series updates inside a single SQLite transaction
+    pub fn apply_batch(&mut self, batch: &BatchOp) -> Result<BatchResult> {
+        let tx = self.conn.transaction()?;
+        let ts = now_ts();
+        let mut res = BatchResult::default();
+
+        let ensure_tag_tx = |tx: &rusqlite::Transaction<'_>, dim: &str, name: &str| -> Result<i64> {
+            if let Some(id) = tx
+                .query_row(
+                    "SELECT id FROM tags WHERE dimension = ?1 AND name = ?2",
+                    params![dim, name],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?
+            {
+                return Ok(id);
+            }
+            tx.execute(
+                "INSERT INTO tags (dimension, name) VALUES (?1, ?2)",
+                params![dim, name],
+            )?;
+            Ok(tx.last_insert_rowid())
+        };
+
+        for op in &batch.folder_tags {
+            if let Some(is_s) = op.is_series {
+                tx.execute(
+                    "UPDATE folders SET is_series = ?1, series_override = 1 WHERE id = ?2",
+                    params![if is_s { 1 } else { 0 }, op.folder_id],
+                )?;
+            }
+            for raw in &op.add {
+                let (dim, name) = parse_tag_spec(raw)?;
+                let tid = ensure_tag_tx(&tx, &dim, &name)?;
+                tx.execute(
+                    "INSERT INTO folder_tags (folder_id, tag_id, source, created_at)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(folder_id, tag_id) DO UPDATE SET
+                       source = CASE WHEN folder_tags.source = 'manual' THEN 'manual' ELSE excluded.source END",
+                    params![op.folder_id, tid, op.source, ts],
+                )?;
+            }
+            for raw in &op.remove {
+                let (dim, name) = parse_tag_spec(raw)?;
+                tx.execute(
+                    "DELETE FROM folder_tags
+                     WHERE folder_id = ?1
+                       AND tag_id IN (SELECT id FROM tags WHERE dimension = ?2 AND name = ?3)",
+                    params![op.folder_id, dim, name],
+                )?;
+            }
+            res.folders_updated += 1;
+        }
+
+        for op in &batch.file_tags {
+            for raw in &op.add {
+                let (dim, name) = parse_tag_spec(raw)?;
+                let tid = ensure_tag_tx(&tx, &dim, &name)?;
+                tx.execute(
+                    "INSERT INTO file_tags (file_id, tag_id, source, created_at)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(file_id, tag_id) DO UPDATE SET
+                       source = CASE WHEN file_tags.source = 'manual' THEN 'manual' ELSE excluded.source END",
+                    params![op.file_id, tid, op.source, ts],
+                )?;
+            }
+            for raw in &op.remove {
+                let (dim, name) = parse_tag_spec(raw)?;
+                tx.execute(
+                    "DELETE FROM file_tags
+                     WHERE file_id = ?1
+                       AND tag_id IN (SELECT id FROM tags WHERE dimension = ?2 AND name = ?3)",
+                    params![op.file_id, dim, name],
+                )?;
+            }
+            res.files_updated += 1;
+        }
+
+        tx.execute(
+            "DELETE FROM tags
+             WHERE id NOT IN (SELECT DISTINCT tag_id FROM file_tags)
+               AND id NOT IN (SELECT DISTINCT tag_id FROM folder_tags)",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(res)
     }
 
     pub fn ensure_tag(&self, dimension: &str, name: &str) -> Result<i64> {
@@ -1334,6 +1507,22 @@ impl Database {
                 if let Some(folder) = ctx.folders_map.get(&sfid) {
                     let cover_file_id = eps.iter().find(|e| e.has_thumb).or_else(|| eps.first()).map(|e| e.id);
                     let total_size = eps.iter().map(|e| e.size).sum();
+                    // Union folder's own tags with tags present on its episodes (for mixed-tag series)
+                    let mut tag_seen: HashSet<i64> = HashSet::new();
+                    let mut combined_tags: Vec<TagBadge> = Vec::new();
+                    for b in ctx.build_folder_badges(folder.id) {
+                        if tag_seen.insert(b.id) {
+                            combined_tags.push(b);
+                        }
+                    }
+                    for ep in &eps {
+                        for b in &ep.tags {
+                            if tag_seen.insert(b.id) {
+                                combined_tags.push(b.clone());
+                            }
+                        }
+                    }
+                    combined_tags.sort_by(|a, b| a.full.cmp(&b.full));
                     series_cards.push(SeriesCard {
                         folder_id: folder.id,
                         root_id: folder.root_id,
@@ -1342,7 +1531,7 @@ impl Database {
                         episode_count: eps.len(),
                         total_size,
                         cover_file_id,
-                        tags: ctx.build_folder_badges(folder.id),
+                        tags: combined_tags,
                     });
                 }
             }
