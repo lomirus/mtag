@@ -20,6 +20,11 @@ const state = {
   selectedFileId: null,
   selectedFile: null,
   playingFileId: null,
+
+  dirBrowserOpen: false,
+  dirBrowserCurrent: "",
+  dirBrowserParent: null,
+  dirBrowserReqId: 0,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -916,34 +921,100 @@ function clearAllFilters() {
 
 function openScanModal() {
   $("scan-modal-msg").textContent = "";
+  closeDirBrowser();
   $("modal-scan").classList.remove("hidden");
   $("input-scan-path").focus();
 }
 
 function closeScanModal() {
+  closeDirBrowser();
   $("modal-scan").classList.add("hidden");
 }
 
-async function pickFolderIntoInput() {
-  const btn = $("btn-pick-folder");
-  btn.disabled = true;
-  btn.textContent = t("pickingFolder");
+function closeDirBrowser() {
+  state.dirBrowserOpen = false;
+  $("dir-browser").classList.add("hidden");
+  $("btn-pick-folder").textContent = t("browseFolder");
+}
+
+async function loadDirBrowser(path) {
   $("scan-modal-msg").textContent = "";
-  try {
-    const current = $("input-scan-path").value.trim();
-    const res = await api("/api/system/pick-folder", {
-      method: "POST",
-      body: JSON.stringify({ initial_dir: current || null }),
-    });
-    if (res && res.path) {
-      $("input-scan-path").value = res.path;
+  const listEl = $("dir-browser-list");
+  const reqId = ++state.dirBrowserReqId;
+
+  // 仅在慢速磁盘超过 180ms 仍未返回时才显示淡化态，避免本地毫秒级切换白闪
+  const slowTimer = setTimeout(() => {
+    if (reqId === state.dirBrowserReqId) {
+      listEl.classList.add("loading");
     }
+  }, 180);
+
+  try {
+    const qs = path ? `?path=${encodeURIComponent(path)}` : "";
+    const data = await api(`/api/system/dirs${qs}`);
+    if (reqId !== state.dirBrowserReqId) return;
+
+    clearTimeout(slowTimer);
+    listEl.classList.remove("loading");
+
+    state.dirBrowserCurrent = data.current || "";
+    state.dirBrowserParent = data.parent;
+
+    $("dir-browser-current").textContent = state.dirBrowserCurrent || t("dirThisPc");
+    $("dir-browser-current").title = state.dirBrowserCurrent || t("dirThisPc");
+    $("btn-dir-up").disabled = state.dirBrowserParent === null;
+
+    if (state.dirBrowserCurrent) {
+      $("input-scan-path").value = state.dirBrowserCurrent;
+    }
+
+    if (!data.entries.length) {
+      listEl.innerHTML = `<div class="dir-empty">${escapeHtml(t("dirEmpty"))}</div>`;
+      listEl.scrollTop = 0;
+      return;
+    }
+
+    listEl.innerHTML = data.entries
+      .map(
+        (e) => `
+        <div class="dir-row" data-dir-path="${escapeHtml(e.path)}" title="${escapeHtml(e.path)}">
+          <span>${e.kind === "drive" ? "💾" : "📁"}</span>
+          <span class="truncate">${escapeHtml(e.name)}</span>
+        </div>
+      `
+      )
+      .join("");
+    listEl.scrollTop = 0;
+
+    listEl.querySelectorAll(".dir-row").forEach((row) => {
+      row.addEventListener("click", () => {
+        loadDirBrowser(row.dataset.dirPath);
+      });
+    });
   } catch (err) {
-    $("scan-modal-msg").textContent = err.message;
-  } finally {
-    btn.disabled = false;
-    btn.textContent = t("browseFolder");
+    clearTimeout(slowTimer);
+    listEl.classList.remove("loading");
+    if (reqId !== state.dirBrowserReqId) return;
+
+    if (path) {
+      $("scan-modal-msg").textContent = err.message;
+      await loadDirBrowser("");
+    } else {
+      listEl.innerHTML = `<div class="dir-empty">${escapeHtml(err.message)}</div>`;
+    }
   }
+}
+
+async function toggleDirBrowser() {
+  if (state.dirBrowserOpen) {
+    closeDirBrowser();
+    return;
+  }
+  state.dirBrowserOpen = true;
+  $("dir-browser").classList.remove("hidden");
+  $("btn-pick-folder").textContent = t("hideBrowser");
+  const initial = $("input-scan-path").value.trim();
+  await loadDirBrowser(initial);
 }
 
 async function runScanFromModal() {
@@ -1068,7 +1139,13 @@ function initEvents() {
   $("btn-add-root").addEventListener("click", openScanModal);
   $("btn-close-scan").addEventListener("click", closeScanModal);
   $("btn-cancel-scan").addEventListener("click", closeScanModal);
-  $("btn-pick-folder").addEventListener("click", pickFolderIntoInput);
+  $("btn-pick-folder").addEventListener("click", toggleDirBrowser);
+  $("btn-dir-root").addEventListener("click", () => loadDirBrowser(""));
+  $("btn-dir-up").addEventListener("click", () => {
+    if (state.dirBrowserParent !== null) {
+      loadDirBrowser(state.dirBrowserParent);
+    }
+  });
   $("btn-confirm-scan").addEventListener("click", runScanFromModal);
   $("input-scan-path").addEventListener("keydown", (e) => {
     if (e.key === "Enter") runScanFromModal();

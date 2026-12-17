@@ -1,6 +1,6 @@
 use crate::config::AppPaths;
 use crate::db::{AppSettings, Database, FileFilter};
-use crate::opener::{open_with_system, pick_folder, reveal_in_explorer};
+use crate::opener::{open_with_system, reveal_in_explorer};
 use crate::scanner::{ScanOptions, scan_directory};
 use anyhow::Result;
 use axum::body::Body;
@@ -51,7 +51,7 @@ pub async fn run_server(
     let app = Router::new()
         // Settings & stats & roots
         .route("/api/settings", get(api_get_settings).put(api_update_settings))
-        .route("/api/system/pick-folder", post(api_pick_folder))
+        .route("/api/system/dirs", get(api_list_system_dirs))
         .route("/api/stats", get(api_stats))
         .route("/api/roots", get(api_list_roots))
         .route("/api/roots/scan", post(api_scan_root))
@@ -188,27 +188,125 @@ async fn api_update_settings(
     }
 }
 
-#[derive(Deserialize, Default)]
-struct PickFolderRequest {
-    initial_dir: Option<String>,
+#[derive(Serialize)]
+struct DirBrowseEntry {
+    name: String,
+    path: String,
+    kind: &'static str, // "drive" | "dir"
 }
 
-async fn api_pick_folder(body: Option<Json<PickFolderRequest>>) -> Response {
-    let initial = body
-        .and_then(|Json(req)| req.initial_dir)
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from);
+#[derive(Serialize)]
+struct DirBrowseResponse {
+    current: String,
+    parent: Option<String>,
+    entries: Vec<DirBrowseEntry>,
+}
 
-    let res = tokio::task::spawn_blocking(move || pick_folder(initial.as_deref())).await;
-    match res {
-        Ok(Some(path)) => Json(serde_json::json!({
-            "path": path.to_string_lossy().to_string()
-        }))
-        .into_response(),
-        Ok(None) => Json(serde_json::json!({ "path": null })).into_response(),
+async fn api_list_system_dirs(RawQuery(raw_q): RawQuery) -> Response {
+    let mut target = String::new();
+    if let Some(q) = raw_q {
+        for pair in q.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                if percent_decode(k) == "path" {
+                    target = percent_decode(v).trim().to_string();
+                }
+            }
+        }
+    }
+
+    let result = tokio::task::spawn_blocking(move || list_os_dirs(&target)).await;
+    match result {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(e)) => err_response(StatusCode::BAD_REQUEST, e),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
+}
+
+fn list_os_dirs(target: &str) -> Result<DirBrowseResponse> {
+    if target.is_empty() {
+        let mut entries = Vec::new();
+        #[cfg(windows)]
+        {
+            for letter in b'A'..=b'Z' {
+                let drive = format!("{}:\\", letter as char);
+                if std::path::Path::new(&drive).exists() {
+                    entries.push(DirBrowseEntry {
+                        name: drive.clone(),
+                        path: drive,
+                        kind: "drive",
+                    });
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            if let Some(home) = std::env::var_os("HOME") {
+                let h = PathBuf::from(home).to_string_lossy().to_string();
+                entries.push(DirBrowseEntry {
+                    name: format!("Home ({})", h),
+                    path: h,
+                    kind: "drive",
+                });
+            }
+            entries.push(DirBrowseEntry {
+                name: "/".to_string(),
+                path: "/".to_string(),
+                kind: "drive",
+            });
+        }
+        return Ok(DirBrowseResponse {
+            current: String::new(),
+            parent: None,
+            entries,
+        });
+    }
+
+    let dir_path = PathBuf::from(target);
+    if !dir_path.is_dir() {
+        return Err(anyhow::anyhow!("Directory does not exist: {}", target));
+    }
+
+    let current = crate::config::normalize_abs_path(&dir_path)
+        .unwrap_or_else(|_| dir_path.to_string_lossy().to_string());
+    let cur_path = std::path::Path::new(&current);
+    let parent = match cur_path.parent() {
+        Some(p) if !p.as_os_str().is_empty() && p != cur_path => {
+            Some(p.to_string_lossy().to_string())
+        }
+        _ => Some(String::new()), // Return to drives/roots list
+    };
+
+    let mut entries = Vec::new();
+    let rd = std::fs::read_dir(cur_path)
+        .map_err(|e| anyhow::anyhow!("Cannot read directory '{}': {}", current, e))?;
+    for entry in rd.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if !ft.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.')
+            || name.eq_ignore_ascii_case("$RECYCLE.BIN")
+            || name.eq_ignore_ascii_case("System Volume Information")
+            || name.eq_ignore_ascii_case("Recovery")
+        {
+            continue;
+        }
+        entries.push(DirBrowseEntry {
+            name,
+            path: entry.path().to_string_lossy().to_string(),
+            kind: "dir",
+        });
+    }
+    entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+
+    Ok(DirBrowseResponse {
+        current,
+        parent,
+        entries,
+    })
 }
 
 async fn api_stats(State(state): State<AppState>) -> Response {

@@ -39,7 +39,7 @@
           <button type="button" id="btn-view-grid" class="seg-btn" data-i18n="viewGrid">Grid</button>
         </div>
         <button type="button" id="btn-rescan" class="btn-ghost" data-i18n="rescan" data-i18n-title="rescanTitle">Rescan</button>
-        <button type="button" id="btn-add-root" class="btn-primary" data-i18n="addDir">+ Add Folder</button>
+        <button type="button" id="btn-add-root" class="btn-ghost" data-i18n="addDir">+ Add Folder</button>
         <button type="button" id="btn-settings" class="btn-ghost" data-i18n="settings" data-i18n-title="settingsTitle">Settings</button>
       </div>
     </header>
@@ -126,6 +126,14 @@
             placeholder="e.g. E:\Videos or /Users/name/Movies"
           />
           <button type="button" class="btn-ghost path-browse-btn" id="btn-pick-folder" data-i18n="browseFolder">Browse…</button>
+        </div>
+        <div id="dir-browser" class="dir-browser hidden">
+          <div class="dir-browser-bar">
+            <button type="button" class="dir-nav-btn" id="btn-dir-root" data-i18n="dirThisPc">This PC</button>
+            <button type="button" class="dir-nav-btn" id="btn-dir-up" data-i18n="dirUp">Up</button>
+            <span id="dir-browser-current" class="dir-browser-current truncate"></span>
+          </div>
+          <div id="dir-browser-list" class="dir-browser-list"></div>
         </div>
         <div class="modal-options">
           <label class="toggle-inline">

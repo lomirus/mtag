@@ -43,7 +43,7 @@ const DICT = {
     clearFilters: "Clear filters",
 
     emptyNoDirsTitle: "No directories added yet",
-    emptyNoDirsDesc: "Click “+ Add Folder” above. mtag indexes your files read-only without modifying source files.",
+    emptyNoDirsDesc: "Add a local folder to start indexing. Source files remain read-only.",
     emptyNoMatchTitle: "No matching items",
     emptyNoMatchDesc: "Try adjusting your filters or switching to another folder.",
 
@@ -110,7 +110,10 @@ const DICT = {
     scanModalDesc: "Choose or enter a local directory path. mtag only reads your files and never writes extra files into your folders.",
     scanPathPlaceholder: "e.g. E:\\Videos or /Users/name/Movies",
     browseFolder: "Browse…",
-    pickingFolder: "Picking…",
+    hideBrowser: "Hide",
+    dirThisPc: "This PC",
+    dirUp: "Up",
+    dirEmpty: "No subfolders",
     scanOptMd5: "Compute file fingerprint (preserves tags when files are moved or renamed)",
     scanOptThumbs: "Generate thumbnails in isolated data directory",
     scanPathRequired: "Please enter a directory path",
@@ -168,7 +171,7 @@ const DICT = {
     clearFilters: "清空筛选",
 
     emptyNoDirsTitle: "尚未添加任何目录",
-    emptyNoDirsDesc: "点击右上角「+ 添加目录」，mtag 会以只读方式扫描，绝不修改原文件。",
+    emptyNoDirsDesc: "添加一个本地目录开始索引，原文件保持只读不变。",
     emptyNoMatchTitle: "没有匹配的项目",
     emptyNoMatchDesc: "可以调整筛选条件，或切换到其他文件夹查看。",
 
@@ -235,7 +238,10 @@ const DICT = {
     scanModalDesc: "选择或输入本地文件夹完整路径。mtag 仅做只读索引，不会修改原文件或在该目录生成任何额外文件。",
     scanPathPlaceholder: "例如：E:\\Videos 或 /Users/name/Movies",
     browseFolder: "浏览…",
-    pickingFolder: "选择中…",
+    hideBrowser: "收起",
+    dirThisPc: "此电脑",
+    dirUp: "上级",
+    dirEmpty: "此目录无子文件夹",
     scanOptMd5: "计算文件指纹（移动或重命名文件后自动保留标签）",
     scanOptThumbs: "在独立数据目录生成缩略图",
     scanPathRequired: "请先输入目录路径",
@@ -293,7 +299,7 @@ const DICT = {
     clearFilters: "清除篩選",
 
     emptyNoDirsTitle: "尚未新增任何資料夾",
-    emptyNoDirsDesc: "點擊右上角「+ 新增資料夾」，mtag 會以唯讀方式建立索引，絕不修改原始檔案。",
+    emptyNoDirsDesc: "新增一個本機資料夾開始建立索引，原始檔案保持唯讀不變。",
     emptyNoMatchTitle: "沒有符合的項目",
     emptyNoMatchDesc: "請調整篩選條件，或切換至其他資料夾檢視。",
 
@@ -360,7 +366,10 @@ const DICT = {
     scanModalDesc: "選擇或輸入本機資料夾完整路徑。mtag 僅做唯讀索引，不會修改原始檔案或在該資料夾產生任何額外檔案。",
     scanPathPlaceholder: "例如：E:\\Videos 或 /Users/name/Movies",
     browseFolder: "瀏覽…",
-    pickingFolder: "選擇中…",
+    hideBrowser: "收合",
+    dirThisPc: "本機",
+    dirUp: "上層",
+    dirEmpty: "此資料夾無子資料夾",
     scanOptMd5: "計算檔案指紋（移動或重新命名檔案後自動保留標籤）",
     scanOptThumbs: "在獨立資料目錄產生縮圖",
     scanPathRequired: "請先輸入資料夾路徑",
