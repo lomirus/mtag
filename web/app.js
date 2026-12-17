@@ -30,6 +30,7 @@ const state = {
   scanPollTimer: null,
   scanRefreshTick: 0,
   lastScanRunning: false,
+  browseReqId: 0,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -190,9 +191,22 @@ async function refreshMeta() {
   renderSettingsRoots();
 }
 
+function syncFolderTreeActive() {
+  document.querySelectorAll("#folder-tree .tree-row").forEach((row) => {
+    row.classList.toggle("active", Number(row.dataset.fid) === state.folderId);
+  });
+}
+
+function syncTagFacetClasses() {
+  document.querySelectorAll("#tag-facets .filter-chip").forEach((btn) => {
+    const full = btn.dataset.tag;
+    btn.classList.toggle("active", state.tagsAll.includes(full));
+    btn.classList.toggle("excluded", state.tagsExclude.includes(full));
+  });
+}
+
 async function refreshContent() {
-  renderQuickViews();
-  renderActiveFiltersBar();
+  const reqId = ++state.browseReqId;
 
   const params = new URLSearchParams();
   if (state.folderId != null) {
@@ -209,8 +223,31 @@ async function refreshContent() {
   for (const tag of state.tagsAll) params.append("tag", tag);
   for (const ex of state.tagsExclude) params.append("exclude", ex);
 
-  setStatus(t("statusLoading"));
-  state.browseData = await api(`/api/browse?${params.toString()}`);
+  const contentEl = $("content-area");
+  const slowTimer = setTimeout(() => {
+    if (reqId === state.browseReqId) {
+      contentEl.classList.add("loading");
+      setStatus(t("statusLoading"));
+    }
+  }, 180);
+
+  let data;
+  try {
+    data = await api(`/api/browse?${params.toString()}`);
+  } catch (err) {
+    clearTimeout(slowTimer);
+    if (reqId === state.browseReqId) {
+      contentEl.classList.remove("loading");
+      setStatus(err.message);
+    }
+    return;
+  }
+
+  clearTimeout(slowTimer);
+  if (reqId !== state.browseReqId) return;
+  contentEl.classList.remove("loading");
+
+  state.browseData = data;
 
   if (state.selectedFileId != null) {
     const found = state.browseData.files.find((f) => f.id === state.selectedFileId);
@@ -222,7 +259,20 @@ async function refreshContent() {
     }
   }
 
-  rerenderDynamicViews();
+  // Commit all layout & content updates atomically in one frame to eliminate double-jump flicker
+  renderQuickViews();
+  syncFolderTreeActive();
+  syncTagFacetClasses();
+  renderBreadcrumbs();
+  renderActiveFiltersBar();
+  renderContentArea();
+  renderInspector();
+
+  const totalCount =
+    state.browseData.subfolders.length +
+    state.browseData.series_cards.length +
+    state.browseData.files.length;
+  setStatus(t("statusCount", { total: totalCount, files: state.browseData.files.length }));
 }
 
 function rerenderDynamicViews() {
@@ -387,7 +437,7 @@ function renderBreadcrumbs() {
         state.selectedFileId = null;
         state.selectedFile = null;
         syncUrl();
-        renderFolderTree();
+        syncFolderTreeActive();
         refreshContent();
       } else {
         enterFolder(Number(val));
@@ -439,7 +489,7 @@ function renderActiveFiltersBar() {
     b.addEventListener("click", () => {
       state.tagsAll = state.tagsAll.filter((tag) => tag !== b.dataset.clearInc);
       syncUrl();
-      renderTagFacets();
+      syncTagFacetClasses();
       refreshContent();
     });
   });
@@ -447,7 +497,7 @@ function renderActiveFiltersBar() {
     b.addEventListener("click", () => {
       state.tagsExclude = state.tagsExclude.filter((tag) => tag !== b.dataset.clearExc);
       syncUrl();
-      renderTagFacets();
+      syncTagFacetClasses();
       refreshContent();
     });
   });
@@ -998,7 +1048,7 @@ function enterFolder(folderId) {
   state.selectedFileId = null;
   state.selectedFile = null;
   syncUrl();
-  renderFolderTree();
+  syncFolderTreeActive();
   refreshContent();
 }
 
@@ -1019,7 +1069,7 @@ function toggleTagInclude(full) {
     state.tagsAll.push(full);
   }
   syncUrl();
-  renderTagFacets();
+  syncTagFacetClasses();
   refreshContent();
 }
 
@@ -1031,7 +1081,7 @@ function toggleTagExclude(full) {
     state.tagsExclude.push(full);
   }
   syncUrl();
-  renderTagFacets();
+  syncTagFacetClasses();
   refreshContent();
 }
 
@@ -1042,7 +1092,7 @@ function clearAllFilters() {
   state.tagsExclude = [];
   if (state.mode === "untagged") state.mode = state.folderId ? "folder" : "all";
   syncUrl();
-  renderTagFacets();
+  syncTagFacetClasses();
   refreshContent();
 }
 
@@ -1395,7 +1445,7 @@ function initEvents() {
     state.folderId = null;
     state.mode = "all";
     clearAllFilters();
-    renderFolderTree();
+    syncFolderTreeActive();
   });
 
   document.querySelectorAll("#quick-views .nav-item").forEach((btn) => {
@@ -1405,7 +1455,7 @@ function initEvents() {
       state.selectedFileId = null;
       state.selectedFile = null;
       syncUrl();
-      renderFolderTree();
+      syncFolderTreeActive();
       refreshContent();
     });
   });
@@ -1444,8 +1494,8 @@ function initEvents() {
 
   window.addEventListener("popstate", () => {
     applyStateFromUrl();
-    renderFolderTree();
-    renderTagFacets();
+    syncFolderTreeActive();
+    syncTagFacetClasses();
     refreshContent();
   });
 
