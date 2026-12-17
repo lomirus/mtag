@@ -1,5 +1,6 @@
 use anyhow::{Result, anyhow};
 use std::path::Path;
+#[cfg(not(windows))]
 use std::process::Command;
 
 /// Open a file with the OS default application (e.g. PotPlayer / MPV / VLC / IINA)
@@ -10,8 +11,7 @@ pub fn open_with_system(path: &Path) -> Result<()> {
 
     #[cfg(windows)]
     {
-        win_focus::allow_foreground();
-        Command::new("explorer").arg(path).spawn()?;
+        win_shell::open_path(path)?;
     }
 
     #[cfg(target_os = "macos")]
@@ -35,28 +35,7 @@ pub fn reveal_in_explorer(path: &Path) -> Result<()> {
 
     #[cfg(windows)]
     {
-        win_focus::allow_foreground();
-        let before = win_focus::list_explorer_windows();
-        let target_folder_name = if path.is_dir() {
-            path.file_name()
-        } else {
-            path.parent().and_then(|p| p.file_name())
-        }
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-
-        if path.is_dir() {
-            Command::new("explorer").arg(path).spawn()?;
-        } else {
-            Command::new("explorer")
-                .arg(format!("/select,{}", path.display()))
-                .spawn()?;
-        }
-
-        // Bring the newly opened or activated Explorer window to the foreground in a short background thread
-        std::thread::spawn(move || {
-            win_focus::bring_explorer_to_front(before, &target_folder_name);
-        });
+        win_shell::reveal_path(path)?;
     }
 
     #[cfg(target_os = "macos")]
@@ -79,6 +58,231 @@ pub fn reveal_in_explorer(path: &Path) -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(windows)]
+mod win_shell {
+    use super::win_focus;
+    use anyhow::{Result, anyhow};
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::{Path, PathBuf};
+    use std::ptr;
+    use std::sync::mpsc;
+    use std::thread;
+    use windows_sys::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+    use windows_sys::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+    };
+    use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows_sys::Win32::UI::Shell::{
+        ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems, ShellExecuteW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    struct ComGuard {
+        should_uninit: bool,
+    }
+
+    impl ComGuard {
+        fn init_sta() -> Result<Self> {
+            let hr = unsafe {
+                CoInitializeEx(
+                    ptr::null(),
+                    (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+                )
+            };
+            if hr == S_OK || hr == S_FALSE {
+                Ok(Self {
+                    should_uninit: true,
+                })
+            } else if hr == RPC_E_CHANGED_MODE {
+                // Already initialized on this thread with another apartment model
+                Ok(Self {
+                    should_uninit: false,
+                })
+            } else {
+                Err(anyhow!("CoInitializeEx failed: HRESULT 0x{:08X}", hr as u32))
+            }
+        }
+    }
+
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.should_uninit {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+
+    struct PidlGuard(*mut ITEMIDLIST);
+
+    impl Drop for PidlGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    ILFree(self.0 as *const ITEMIDLIST);
+                }
+            }
+        }
+    }
+
+    /// Encode an OS string as NUL-terminated UTF-16.
+    fn to_wide_z(s: &OsStr) -> Vec<u16> {
+        s.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    /// Normalize a Windows path for Shell APIs (strip `\\?\` / `\\?\UNC\`, normalize `/` -> `\`, NUL-terminated UTF-16).
+    pub(super) fn to_shell_wide_path(path: &Path) -> Vec<u16> {
+        let resolved: PathBuf = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let mut wide: Vec<u16> = resolved.as_os_str().encode_wide().collect();
+
+        // Replace any forward slashes with backslashes
+        for ch in &mut wide {
+            if *ch == b'/' as u16 {
+                *ch = b'\\' as u16;
+            }
+        }
+
+        // Strip verbatim prefix `\\?\UNC\` -> `\\` or `\\?\` -> ``
+        const VERBATIM_UNC: [u16; 8] = [
+            b'\\' as u16,
+            b'\\' as u16,
+            b'?' as u16,
+            b'\\' as u16,
+            b'U' as u16,
+            b'N' as u16,
+            b'C' as u16,
+            b'\\' as u16,
+        ];
+        const VERBATIM: [u16; 4] = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16];
+
+        let normalized = if wide.len() > VERBATIM_UNC.len()
+            && wide[..VERBATIM_UNC.len()]
+                .iter()
+                .zip(VERBATIM_UNC.iter())
+                .all(|(a, b)| a.to_ascii_uppercase_u16() == *b)
+        {
+            let mut out = Vec::with_capacity(wide.len() - VERBATIM_UNC.len() + 3);
+            out.push(b'\\' as u16);
+            out.push(b'\\' as u16);
+            out.extend_from_slice(&wide[VERBATIM_UNC.len()..]);
+            out
+        } else if wide.starts_with(&VERBATIM) {
+            wide[VERBATIM.len()..].to_vec()
+        } else {
+            wide
+        };
+
+        let mut out = normalized;
+        out.push(0);
+        out
+    }
+
+    trait AsciiUpperU16 {
+        fn to_ascii_uppercase_u16(self) -> u16;
+    }
+
+    impl AsciiUpperU16 for u16 {
+        fn to_ascii_uppercase_u16(self) -> u16 {
+            if (b'a' as u16..=b'z' as u16).contains(&self) {
+                self - 32
+            } else {
+                self
+            }
+        }
+    }
+
+    fn shell_execute_open(wide_path: &[u16]) -> Result<()> {
+        let verb = to_wide_z(OsStr::new("open"));
+        let ret = unsafe {
+            ShellExecuteW(
+                ptr::null_mut(),
+                verb.as_ptr(),
+                wide_path.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        let code = ret as isize;
+        if code <= 32 {
+            return Err(anyhow!("ShellExecuteW failed with code {}", code));
+        }
+        Ok(())
+    }
+
+    fn select_file_in_explorer(wide_path: &[u16]) -> Result<()> {
+        let pidl = unsafe { ILCreateFromPathW(wide_path.as_ptr()) };
+        if pidl.is_null() {
+            return Err(anyhow!("ILCreateFromPathW failed for target path"));
+        }
+        let _pidl_guard = PidlGuard(pidl);
+
+        // Passing cidl = 0 with a full file ITEMIDLIST opens its parent folder and selects the item.
+        let hr = unsafe { SHOpenFolderAndSelectItems(pidl, 0, ptr::null(), 0) };
+        if hr < 0 {
+            return Err(anyhow!(
+                "SHOpenFolderAndSelectItems failed: HRESULT 0x{:08X}",
+                hr as u32
+            ));
+        }
+        Ok(())
+    }
+
+    /// Open a file or directory using ShellExecuteW on a dedicated STA thread.
+    pub fn open_path(path: &Path) -> Result<()> {
+        win_focus::allow_foreground();
+        let wide_path = to_shell_wide_path(path);
+
+        let (tx, rx) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            let res = ComGuard::init_sta().and_then(|_com| shell_execute_open(&wide_path));
+            let _ = tx.send(res);
+        });
+
+        rx.recv()
+            .map_err(|_| anyhow!("Shell open worker thread terminated unexpectedly"))?
+    }
+
+    /// Reveal and select a file via SHOpenFolderAndSelectItems (or open a directory via ShellExecuteW)
+    /// on a dedicated STA thread, then bring the Explorer window to the foreground.
+    pub fn reveal_path(path: &Path) -> Result<()> {
+        win_focus::allow_foreground();
+        let before = win_focus::list_explorer_windows();
+        let is_dir = path.is_dir();
+        let target_folder_name = if is_dir {
+            path.file_name()
+        } else {
+            path.parent().and_then(|p| p.file_name())
+        }
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+
+        let wide_path = to_shell_wide_path(path);
+        let (tx, rx) = mpsc::sync_channel(1);
+
+        thread::spawn(move || {
+            let res = ComGuard::init_sta().and_then(|_com| {
+                if is_dir {
+                    shell_execute_open(&wide_path)
+                } else {
+                    select_file_in_explorer(&wide_path)
+                }
+            });
+            let succeeded = res.is_ok();
+            let _ = tx.send(res);
+
+            if succeeded {
+                win_focus::bring_explorer_to_front(before, &target_folder_name);
+            }
+        });
+
+        rx.recv()
+            .map_err(|_| anyhow!("Explorer reveal worker thread terminated unexpectedly"))?
+    }
 }
 
 #[cfg(windows)]
@@ -205,5 +409,50 @@ mod win_focus {
                 AttachThreadInput(cur_tid, fg_tid, 0);
             }
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::win_shell::to_shell_wide_path;
+    use std::path::Path;
+    use windows_sys::Win32::UI::Shell::{ILCreateFromPathW, ILFree};
+
+    fn from_wide_z(wide: &[u16]) -> String {
+        assert_eq!(wide.last(), Some(&0), "wide path must be NUL-terminated");
+        String::from_utf16_lossy(&wide[..wide.len() - 1])
+    }
+
+    #[test]
+    fn normalizes_verbatim_and_slashes() {
+        let p = Path::new(r"\\?\C:\Example\Sub Folder/sample clip, 01 テスト.mp4");
+        assert_eq!(
+            from_wide_z(&to_shell_wide_path(p)),
+            r"C:\Example\Sub Folder\sample clip, 01 テスト.mp4"
+        );
+
+        let unc = Path::new(r"\\?\UNC\example-server\share\folder with spaces/a,b.mp4");
+        assert_eq!(
+            from_wide_z(&to_shell_wide_path(unc)),
+            r"\\example-server\share\folder with spaces\a,b.mp4"
+        );
+    }
+
+    #[test]
+    fn pidl_resolves_file_with_spaces_commas_and_unicode() {
+        let dir = std::env::temp_dir().join("mtag_opener_test_dir 示例目录");
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("sample 01, テスト.mp4");
+        std::fs::write(&file, b"test").expect("create temp test file");
+
+        let wide = to_shell_wide_path(&file);
+        let pidl = unsafe { ILCreateFromPathW(wide.as_ptr()) };
+        assert!(!pidl.is_null(), "ILCreateFromPathW should succeed for valid path with spaces/commas/unicode");
+        unsafe {
+            ILFree(pidl);
+        }
+
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir(&dir);
     }
 }
