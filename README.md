@@ -1,6 +1,8 @@
-# mtag
-
-A minimal, cross-platform (Windows / macOS / Linux), local-first, non-destructive multi-dimensional media tagger and explorer, built as a single Rust binary.
+<div align="center">
+  <img src="web/favicon.svg" width="64" height="64" alt="mtag logo" />
+  <h1>mtag</h1>
+  <p>A minimal, cross-platform (Windows / macOS / Linux), local-first, non-destructive multi-dimensional media tagger and explorer, built as a single Rust binary.</p>
+</div>
 
 ## Design Principles
 
