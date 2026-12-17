@@ -62,8 +62,10 @@ async function api(path, options = {}) {
   return res.json();
 }
 
-function setStatus(text) {
-  $("status-left").textContent = text;
+function setStatus(text, isError = false) {
+  const el = $("status-left");
+  el.textContent = text;
+  el.classList.toggle("status-error", Boolean(isError));
 }
 
 function formatSize(bytes) {
@@ -373,7 +375,7 @@ async function refreshContent() {
     clearTimeout(slowTimer);
     if (reqId === state.browseReqId) {
       contentEl.classList.remove("loading");
-      setStatus(err.message);
+      setStatus(err.message, true);
     }
     return;
   }
@@ -1616,7 +1618,7 @@ async function pollScanStatusOnce() {
       state.lastScanRunning = false;
       await refreshAll();
       if (st.error) {
-        setStatus(t("statusRescanFailed", { err: st.error }));
+        setStatus(t("statusRescanFailed", { err: st.error }), true);
       } else if (st.cancelled) {
         setStatus(
           t("statusScanCancelled", {
@@ -1931,7 +1933,7 @@ function initEvents() {
       });
       startScanPolling(true);
     } catch (err) {
-      setStatus(t("statusRescanFailed", { err: err.message }));
+      setStatus(t("statusRescanFailed", { err: err.message }), true);
     }
   });
 
@@ -1964,4 +1966,4 @@ initEvents();
 loadSettings()
   .then(() => refreshAll())
   .then(() => startScanPolling())
-  .catch((err) => setStatus(t("statusInitFailed", { err: err.message })));
+  .catch((err) => setStatus(t("statusInitFailed", { err: err.message }), true));
