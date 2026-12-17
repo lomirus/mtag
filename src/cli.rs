@@ -23,6 +23,7 @@ JSON OUTPUT SCHEMA (`mtag --json list ...`):
   Returns a JSON object (NOT a bare array):
   {
     \"total_files\": 42,
+    \"facets\": [ { \"id\": 3, \"dimension\": \"genre\", \"name\": \"scifi\", \"full\": \"genre:scifi\", \"file_count\": 42 } ],
     \"series_cards\": [ { \"folder_id\": 5, \"name\": \"...\", \"rel_path\": \"...\", \"episode_count\": 10, \"tags\": [...] } ],
     \"files\": [ { \"id\": 12, \"folder_id\": 5, \"folder_name\": \"...\", \"rel_path\": \"...\", \"filename\": \"...\", \"size\": 12345, \"width\": 1920, \"height\": 1080, \"duration_sec\": 120.5, \"tags\": [{ \"full\": \"genre:scifi\", \"source\": \"manual\", \"inherited\": true }] } ]
   }

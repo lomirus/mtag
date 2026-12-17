@@ -129,6 +129,7 @@ pub struct BrowseResult {
     pub series_cards: Vec<SeriesCard>,
     pub files: Vec<FileEntry>,
     pub total_files: usize,
+    pub facets: Vec<TagSummary>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1461,22 +1462,16 @@ impl Database {
     pub fn browse(&self, filter: &FileFilter, thumbs_dir: &Path) -> Result<BrowseResult> {
         let ctx = self.load_context()?;
 
-        // 计算允许的 folder_id 集合（若指定了 folder_id）
-        let allowed_folders: Option<HashSet<i64>> = filter.folder_id.map(|target_fid| {
-            if filter.recursive {
-                ctx.ancestors
-                    .iter()
-                    .filter(|(_, chain)| chain.contains(&target_fid))
-                    .map(|(&fid, _)| fid)
-                    .collect()
-            } else {
-                let mut s = HashSet::new();
-                s.insert(target_fid);
-                s
-            }
+        // Compute folder subtree set (always recursive for dynamic facet aggregation)
+        let subtree_folders: Option<HashSet<i64>> = filter.folder_id.map(|target_fid| {
+            ctx.ancestors
+                .iter()
+                .filter(|(_, chain)| chain.contains(&target_fid))
+                .map(|(&fid, _)| fid)
+                .collect()
         });
 
-        // 解析标签过滤条件为标准化 "维度:值"
+        // Parse tag filters into normalized "dimension:name"
         let required_tags: Vec<String> = filter
             .tags_all
             .iter()
@@ -1502,6 +1497,7 @@ impl Database {
         )?;
 
         let mut matched_files: Vec<FileEntry> = Vec::new();
+        let mut facet_counts: HashMap<i64, usize> = HashMap::new();
         let rows = stmt.query_map([], |r| {
             Ok(FileRaw {
                 id: r.get(0)?,
@@ -1530,7 +1526,7 @@ impl Database {
                     continue;
                 }
             }
-            if let Some(ref set) = allowed_folders {
+            if let Some(ref set) = subtree_folders {
                 if !set.contains(&f.folder_id) {
                     continue;
                 }
@@ -1561,6 +1557,18 @@ impl Database {
                 let in_path = f.rel_path.to_lowercase().contains(q);
                 let in_tag = badges.iter().any(|b| b.full.to_lowercase().contains(q));
                 if !in_name && !in_path && !in_tag {
+                    continue;
+                }
+            }
+
+            // Aggregate dynamic facet counts across all matching files in the active folder subtree
+            for b in &badges {
+                *facet_counts.entry(b.id).or_default() += 1;
+            }
+
+            // When browsing a folder without recursion, only return direct child files in the main list
+            if let Some(target_fid) = filter.folder_id {
+                if !filter.recursive && f.folder_id != target_fid {
                     continue;
                 }
             }
@@ -1816,6 +1824,61 @@ impl Database {
             }
         }
 
+        // Build dynamic facets: all tags present on matching files, plus any actively selected/excluded tags
+        // (and empty-folder own tags when browsing with no active filter)
+        let mut active_filter_tags: HashSet<&str> = HashSet::new();
+        for req in &required_tags {
+            active_filter_tags.insert(req.as_str());
+        }
+        for ex in &excluded_tags {
+            active_filter_tags.insert(ex.as_str());
+        }
+
+        let mut empty_folder_tag_ids: HashSet<i64> = HashSet::new();
+        if !has_active_filter {
+            for (fid, own_tags) in &ctx.folder_own_tags {
+                let in_scope = match (&subtree_folders, filter.root_id) {
+                    (Some(set), _) => set.contains(fid),
+                    (None, Some(rid)) => ctx.folders_map.get(fid).map(|f| f.root_id) == Some(rid),
+                    (None, None) => true,
+                };
+                if in_scope {
+                    for &(tid, _) in own_tags {
+                        empty_folder_tag_ids.insert(tid);
+                    }
+                }
+            }
+        }
+
+        let mut facets: Vec<TagSummary> = ctx
+            .tags_map
+            .iter()
+            .filter_map(|(&id, (dim, name))| {
+                let count = *facet_counts.get(&id).unwrap_or(&0);
+                let full = format_tag_full(dim, name);
+                if count > 0
+                    || active_filter_tags.contains(full.as_str())
+                    || empty_folder_tag_ids.contains(&id)
+                {
+                    Some(TagSummary {
+                        id,
+                        dimension: dim.clone(),
+                        name: name.clone(),
+                        full,
+                        file_count: count,
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect();
+        facets.sort_by(|a, b| {
+            a.dimension
+                .cmp(&b.dimension)
+                .then_with(|| b.file_count.cmp(&a.file_count))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+
         Ok(BrowseResult {
             current_folder,
             breadcrumbs,
@@ -1823,6 +1886,7 @@ impl Database {
             series_cards,
             files,
             total_files,
+            facets,
         })
     }
 

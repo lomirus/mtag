@@ -30,6 +30,7 @@ const DICT = {
     tagFilterHint: "Click include · Right-click exclude",
     tagFilterHintTitle: "Left-click to include tag, right-click to exclude tag",
     noTagsYet: "No tags yet. Select a file or folder to add tags.",
+    noMatchingTags: "No matching tags in current view",
     tagsShowMore: "+{count} more",
     tagsShowLess: "Show less",
 
@@ -170,6 +171,7 @@ const DICT = {
     tagFilterHint: "点击筛选 · 右键排除",
     tagFilterHintTitle: "左键点击包含该标签，右键点击排除该标签",
     noTagsYet: "暂无标签，选中文件或文件夹即可添加",
+    noMatchingTags: "当前筛选结果下无其他匹配标签",
     tagsShowMore: "展开其余 {count} 项",
     tagsShowLess: "收起",
 
@@ -310,6 +312,7 @@ const DICT = {
     tagFilterHint: "左鍵篩選 · 右鍵排除",
     tagFilterHintTitle: "左鍵點擊包含此標籤，右鍵點擊排除此標籤",
     noTagsYet: "尚無標籤，選取檔案或資料夾即可新增",
+    noMatchingTags: "目前篩選結果下無其他符合標籤",
     tagsShowMore: "展開其餘 {count} 項",
     tagsShowLess: "收合",
 

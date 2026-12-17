@@ -19,6 +19,7 @@ const state = {
   dimCollapsePrefs: {}, // `${rootId}:${dim}` -> boolean (true = collapsed)
   expandedMoreDims: new Set(), // `${rootId}:${dim}` -> show all items beyond initial cap
   tags: [],
+  facetTags: null,
   stats: null,
   browseData: null,
 
@@ -299,6 +300,7 @@ async function refreshMeta() {
     state.stats = { root_count: 0, folder_count: 0, file_count: 0, untagged_count: 0 };
     state.folders = [];
     state.tags = [];
+    state.facetTags = [];
     $("stat-all").textContent = "0";
     $("stat-untagged").textContent = "0";
     renderRootSwitcher();
@@ -333,7 +335,9 @@ async function refreshMeta() {
 
   renderRootSwitcher();
   renderFolderTree();
-  renderTagFacets();
+  if (state.facetTags === null) {
+    renderTagFacets();
+  }
   renderTagSuggestions();
   renderSettingsRoots();
 }
@@ -416,6 +420,9 @@ async function refreshContent() {
   contentEl.classList.remove("loading");
 
   state.browseData = data;
+  if (Array.isArray(data.facets)) {
+    state.facetTags = data.facets;
+  }
 
   // Restore selection if returning via history or breadcrumb
   if (state.pendingSelection) {
@@ -448,7 +455,7 @@ async function refreshContent() {
 
   renderQuickViews();
   syncFolderTreeActive();
-  syncTagFacetClasses();
+  renderTagFacets();
   renderBreadcrumbs();
   renderActiveFiltersBar();
   renderContentArea();
@@ -536,6 +543,7 @@ async function switchRoot(newRootId, { pushHistory = true } = {}) {
   state.selectedFile = null;
   state.selectedFolderId = null;
   state.expandedFolders.clear();
+  state.facetTags = null;
 
   syncUrl({ replace: !pushHistory });
   await refreshAll();
@@ -630,13 +638,15 @@ function isDimCollapsed(dim, list) {
 
 function renderTagFacets() {
   const container = $("tag-facets");
-  if (!state.tags.length) {
-    container.innerHTML = `<div class="muted" style="font-size:12px;">${escapeHtml(t("noTagsYet"))}</div>`;
+  const tagList = state.facetTags !== null ? state.facetTags : state.tags;
+  if (!tagList.length) {
+    const emptyMsg = state.tags.length > 0 ? t("noMatchingTags") : t("noTagsYet");
+    container.innerHTML = `<div class="muted" style="font-size:12px;">${escapeHtml(emptyMsg)}</div>`;
     return;
   }
 
   const byDim = new Map();
-  for (const tag of state.tags) {
+  for (const tag of tagList) {
     if (!byDim.has(tag.dimension)) byDim.set(tag.dimension, []);
     byDim.get(tag.dimension).push(tag);
   }
