@@ -123,15 +123,6 @@ function syncUrl({ replace = false } = {}) {
   }
 }
 
-function expandAncestorsFor(folderId) {
-  if (folderId == null) return;
-  let cur = state.folders.find((f) => f.id === folderId);
-  while (cur && cur.parent_id != null) {
-    state.expandedFolders.add(cur.parent_id);
-    cur = state.folders.find((f) => f.id === cur.parent_id);
-  }
-}
-
 function applyStateFromUrl() {
   const params = new URLSearchParams(window.location.search);
   const fRaw = params.get("folder");
@@ -162,8 +153,6 @@ function applyStateFromUrl() {
   $("chk-collapse-series").checked = state.collapseSeries;
   $("btn-view-list").classList.toggle("active", state.view === "list");
   $("btn-view-grid").classList.toggle("active", state.view === "grid");
-
-  expandAncestorsFor(state.folderId);
 }
 
 // --- Data loading ---
@@ -191,13 +180,6 @@ async function refreshMeta() {
   state.roots = roots;
   state.folders = folders;
   state.tags = tags;
-
-  for (const f of folders) {
-    if (f.parent_id === null) {
-      state.expandedFolders.add(f.id);
-    }
-  }
-  expandAncestorsFor(state.folderId);
 
   $("stat-all").textContent = stats.file_count;
   $("stat-untagged").textContent = stats.untagged_count;
@@ -1015,7 +997,6 @@ function enterFolder(folderId) {
   state.folderId = folderId;
   state.selectedFileId = null;
   state.selectedFile = null;
-  expandAncestorsFor(folderId);
   syncUrl();
   renderFolderTree();
   refreshContent();
