@@ -37,7 +37,9 @@ const state = {
   navSeq: 0,
   navKey: "nav_0",
   scrollMemory: new Map(),
+  selectionMemory: new Map(),
   pendingScrollTop: null,
+  pendingSelection: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -134,18 +136,22 @@ function loadViewPrefs() {
   $("btn-view-grid").classList.toggle("active", state.view === "grid");
 }
 
-function syncUrl({ replace = false } = {}) {
+function syncUrl({ replace = false, leavingFolderId = null } = {}) {
   const target = buildUrlFromState();
   const current = window.location.pathname + window.location.search;
   if (current === target) return;
   if (replace) {
     history.replaceState({ navKey: state.navKey }, "", target);
   } else {
-    // Save current scroll position before navigating away
+    // Save current scroll & selection before navigating away
     const contentEl = $("content-area");
     if (contentEl) {
       state.scrollMemory.set(state.navKey, contentEl.scrollTop);
     }
+    state.selectionMemory.set(state.navKey, {
+      fileId: leavingFolderId != null ? null : state.selectedFileId,
+      folderId: leavingFolderId != null ? leavingFolderId : state.selectedFolderId,
+    });
     const nextKey = `nav_${++state.navSeq}`;
     state.navKey = nextKey;
     state.pendingScrollTop = 0;
@@ -288,6 +294,13 @@ async function refreshContent() {
   contentEl.classList.remove("loading");
 
   state.browseData = data;
+
+  // Restore selection if returning via history or breadcrumb
+  if (state.pendingSelection) {
+    state.selectedFileId = state.pendingSelection.fileId ?? null;
+    state.selectedFolderId = state.pendingSelection.folderId ?? null;
+    state.pendingSelection = null;
+  }
 
   if (state.selectedFileId != null) {
     const found = state.browseData.files.find((f) => f.id === state.selectedFileId);
@@ -488,17 +501,32 @@ function renderBreadcrumbs() {
   nav.querySelectorAll(".crumb-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       const val = btn.dataset.fid;
+      const prevFolderId = state.folderId;
       if (!val) {
         state.folderId = null;
         state.mode = "all";
         state.selectedFileId = null;
         state.selectedFile = null;
         state.selectedFolderId = null;
+        if (prevFolderId != null) {
+          state.pendingSelection = { fileId: null, folderId: prevFolderId };
+        }
         syncUrl();
         syncFolderTreeActive();
         refreshContent();
       } else {
-        enterFolder(Number(val));
+        const targetId = Number(val);
+        if (prevFolderId != null && prevFolderId !== targetId) {
+          // Find the direct child of targetId along the path from prevFolderId so returning highlights it
+          let child = state.folders.find((f) => f.id === prevFolderId);
+          while (child && child.parent_id != null && child.parent_id !== targetId) {
+            child = state.folders.find((f) => f.id === child.parent_id);
+          }
+          if (child && child.parent_id === targetId) {
+            state.pendingSelection = { fileId: null, folderId: child.id };
+          }
+        }
+        enterFolder(targetId);
       }
     });
   });
@@ -1150,7 +1178,7 @@ function enterFolder(folderId) {
   state.selectedFileId = null;
   state.selectedFile = null;
   state.selectedFolderId = null;
-  syncUrl();
+  syncUrl({ leavingFolderId: folderId });
   syncFolderTreeActive();
   refreshContent();
 }
@@ -1625,6 +1653,7 @@ function initEvents() {
     const targetKey = e.state && e.state.navKey ? e.state.navKey : "nav_0";
     state.navKey = targetKey;
     state.pendingScrollTop = state.scrollMemory.get(targetKey) ?? 0;
+    state.pendingSelection = state.selectionMemory.get(targetKey) ?? null;
     applyStateFromUrl();
     syncFolderTreeActive();
     syncTagFacetClasses();
