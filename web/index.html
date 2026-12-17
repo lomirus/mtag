@@ -23,10 +23,19 @@
           placeholder="Search name, path, or tag…"
           autocomplete="off"
         />
-        <label class="toggle-inline" data-i18n-title="collapseSeriesTitle" title="Collapse folders marked as series into single items">
-          <input type="checkbox" id="chk-collapse-series" checked />
-          <span data-i18n="collapseSeries">Collapse series</span>
-        </label>
+        <button
+          type="button"
+          id="btn-collapse-series"
+          class="icon-toggle-btn active"
+          aria-pressed="true"
+          data-tooltip="Collapse series: ON — Group series folders into single items"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="4" y="8" width="16" height="12" rx="2"></rect>
+            <path d="M7 5h10"></path>
+            <path d="M9 2h6"></path>
+          </svg>
+        </button>
         <div class="view-switch" role="group">
           <button type="button" id="btn-view-list" class="seg-btn active" data-i18n="viewList">List</button>
           <button type="button" id="btn-view-grid" class="seg-btn" data-i18n="viewGrid">Grid</button>

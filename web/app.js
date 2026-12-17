@@ -120,6 +120,16 @@ function buildUrlFromState() {
   return qs ? `/?${qs}` : "/";
 }
 
+function syncCollapseButton() {
+  const btn = $("btn-collapse-series");
+  if (!btn) return;
+  btn.classList.toggle("active", state.collapseSeries);
+  btn.setAttribute("aria-pressed", state.collapseSeries ? "true" : "false");
+  btn.dataset.tooltip = state.collapseSeries
+    ? t("collapseSeriesOnTooltip")
+    : t("collapseSeriesOffTooltip");
+}
+
 function loadViewPrefs() {
   try {
     const savedView = localStorage.getItem("mtag_view");
@@ -131,7 +141,7 @@ function loadViewPrefs() {
       state.collapseSeries = savedCollapse === "1";
     }
   } catch {}
-  $("chk-collapse-series").checked = state.collapseSeries;
+  syncCollapseButton();
   $("btn-view-list").classList.toggle("active", state.view === "list");
   $("btn-view-grid").classList.toggle("active", state.view === "grid");
 }
@@ -202,6 +212,7 @@ async function loadSettings() {
     applyStaticI18n();
   }
   syncSettingsControls();
+  syncCollapseButton();
 }
 
 async function saveSettingsToServer() {
@@ -1619,8 +1630,9 @@ function initEvents() {
     }, 180);
   });
 
-  $("chk-collapse-series").addEventListener("change", (e) => {
-    state.collapseSeries = e.target.checked;
+  $("btn-collapse-series").addEventListener("click", () => {
+    state.collapseSeries = !state.collapseSeries;
+    syncCollapseButton();
     try { localStorage.setItem("mtag_collapse_series", state.collapseSeries ? "1" : "0"); } catch {}
     refreshContent();
   });
@@ -1692,6 +1704,7 @@ function initEvents() {
     const lang = e.target.value;
     setLang(lang);
     syncSettingsControls();
+    syncCollapseButton();
     rerenderDynamicViews();
     await saveSettingsToServer();
   });
