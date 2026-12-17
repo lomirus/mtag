@@ -244,13 +244,60 @@ button, input, select {
   width: 248px;
   flex-shrink: 0;
   background: var(--bg-subtle);
-  border-right: 1px solid var(--border);
   padding: 16px 12px 24px;
   overflow-y: auto;
   overflow-x: hidden;
   display: flex;
   flex-direction: column;
   gap: 20px;
+}
+
+/* Vertical pane resizers (1px visual divider with 7px comfortable grab zone) */
+.resizer {
+  position: relative;
+  width: 1px;
+  flex-shrink: 0;
+  background: var(--border);
+  cursor: col-resize;
+  z-index: 5;
+  transition: background 0.12s;
+}
+
+.resizer::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  right: -3px;
+  cursor: col-resize;
+}
+
+.resizer:hover,
+.resizer.active {
+  background: var(--accent);
+}
+
+.resizer:hover::after,
+.resizer.active::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -1px;
+  width: 3px;
+  background: var(--accent);
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+body.resizing {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+body.resizing * {
+  cursor: col-resize !important;
 }
 
 .side-section {
@@ -777,7 +824,6 @@ button, input, select {
 .inspector {
   width: 300px;
   flex-shrink: 0;
-  border-left: 1px solid var(--border);
   background: var(--bg);
   padding: 18px 16px;
   overflow-y: auto;
