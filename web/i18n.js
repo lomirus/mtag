@@ -90,6 +90,8 @@ const DICT = {
 
     seriesModeTitle: "SERIES MODE",
     seriesModeCheckbox: "Mark folder as a series (collapses in global views)",
+    markChildrenSeries: "Mark all subfolders as series",
+    unmarkChildrenSeries: "Unmark subfolders",
     folderTagsTitle: "FOLDER TAGS (INHERITED BY CHILDREN)",
     noFolderTags: "No folder tags",
     folderTagPlaceholder: "e.g. genre:scifi actor:A",
@@ -222,6 +224,8 @@ const DICT = {
 
     seriesModeTitle: "剧集模式",
     seriesModeCheckbox: "将此目录标记为剧集（全局视图折叠为合集）",
+    markChildrenSeries: "子文件夹全部设为剧集",
+    unmarkChildrenSeries: "取消子文件夹剧集",
     folderTagsTitle: "文件夹统一标签（子文件自动继承）",
     noFolderTags: "暂无文件夹标签",
     folderTagPlaceholder: "例如 题材:科幻 演员:A",
@@ -354,6 +358,8 @@ const DICT = {
 
     seriesModeTitle: "劇集模式",
     seriesModeCheckbox: "將此資料夾標記為劇集（全域檢視時摺疊為合輯）",
+    markChildrenSeries: "子資料夾全部設為劇集",
+    unmarkChildrenSeries: "取消子資料夾劇集",
     folderTagsTitle: "資料夾統一標籤（子檔案自動繼承）",
     noFolderTags: "尚無資料夾標籤",
     folderTagPlaceholder: "例如 題材:科幻 演員:A",

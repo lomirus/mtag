@@ -332,6 +332,7 @@ pub fn scan_directory(
         let db = db_mutex.lock().unwrap();
         let _ = db.mark_unseen_files_missing(root_id, &seen_ids);
         report.pruned_folders = db.prune_empty_folders(root_id)?;
+        let _ = db.auto_detect_series_folders(Some(root_id));
     }
 
     Ok(report)

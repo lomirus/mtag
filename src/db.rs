@@ -1,3 +1,4 @@
+use crate::media::{extract_episode_num, natural_cmp};
 use anyhow::{Context, Result, anyhow};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -83,6 +84,7 @@ pub struct FileEntry {
     pub id: i64,
     pub root_id: i64,
     pub folder_id: i64,
+    pub folder_name: String,
     pub rel_path: String,
     pub abs_path: String,
     pub filename: String,
@@ -211,6 +213,7 @@ impl Database {
                 rel_path TEXT NOT NULL,
                 name TEXT NOT NULL,
                 is_series INTEGER NOT NULL DEFAULT 0,
+                series_override INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(root_id, rel_path)
             );
 
@@ -270,6 +273,30 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_files_md5 ON files(md5);
             CREATE INDEX IF NOT EXISTS idx_files_missing ON files(missing);",
         )?;
+        // Seamless migration for existing databases created before series_override existed
+        let has_override: bool = self
+            .conn
+            .prepare("PRAGMA table_info(folders)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .filter_map(|r| r.ok())
+            .any(|col| col == "series_override");
+        if !has_override {
+            self.conn.execute(
+                "ALTER TABLE folders ADD COLUMN series_override INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+            let _ = self.auto_detect_series_folders(None);
+        } else {
+            // If library has files but zero series folders and zero manual overrides, auto-detect once
+            let series_or_manual: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM folders WHERE is_series = 1 OR series_override = 1",
+                [],
+                |r| r.get(0),
+            )?;
+            if series_or_manual == 0 {
+                let _ = self.auto_detect_series_folders(None);
+            }
+        }
         Ok(())
     }
 
@@ -447,13 +474,93 @@ impl Database {
 
     pub fn set_folder_series(&self, folder_id: i64, is_series: bool) -> Result<()> {
         let updated = self.conn.execute(
-            "UPDATE folders SET is_series = ?1 WHERE id = ?2",
+            "UPDATE folders SET is_series = ?1, series_override = 1 WHERE id = ?2",
             params![if is_series { 1 } else { 0 }, folder_id],
         )?;
         if updated == 0 {
             return Err(anyhow!("Folder ID {} not found", folder_id));
         }
         Ok(())
+    }
+
+    pub fn set_children_series(&self, parent_folder_id: i64, is_series: bool) -> Result<usize> {
+        let updated = self.conn.execute(
+            "UPDATE folders SET is_series = ?1, series_override = 1 WHERE parent_id = ?2",
+            params![if is_series { 1 } else { 0 }, parent_folder_id],
+        )?;
+        Ok(updated)
+    }
+
+    /// Automatically detect leaf series folders (no subfolders, >=2 files, mostly numbered/episodic)
+    /// without overriding any folder explicitly configured by the user.
+    pub fn auto_detect_series_folders(&self, root_id: Option<i64>) -> Result<usize> {
+        let mut parent_set: HashSet<i64> = HashSet::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT DISTINCT parent_id FROM folders WHERE parent_id IS NOT NULL")?;
+            let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
+            for r in rows {
+                parent_set.insert(r?);
+            }
+        }
+
+        let mut folder_files: HashMap<i64, Vec<String>> = HashMap::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT folder_id, filename FROM files WHERE missing = 0")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+            for r in rows {
+                let (fid, fname) = r?;
+                folder_files.entry(fid).or_default().push(fname);
+            }
+        }
+
+        let candidates: Vec<(i64, String)> = match root_id {
+            Some(rid) => {
+                let mut stmt = self.conn.prepare(
+                    "SELECT id, rel_path FROM folders WHERE root_id = ?1 AND series_override = 0 AND rel_path != ''",
+                )?;
+                let rows = stmt.query_map(params![rid], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            }
+            None => {
+                let mut stmt = self.conn.prepare(
+                    "SELECT id, rel_path FROM folders WHERE series_override = 0 AND rel_path != ''",
+                )?;
+                let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            }
+        };
+
+        let mut marked = 0usize;
+        for (fid, _) in candidates {
+            let is_leaf = !parent_set.contains(&fid);
+            let files = folder_files.get(&fid);
+            let should_be_series = if let (true, Some(list)) = (is_leaf, files) {
+                if list.len() >= 2 {
+                    let episodic = list
+                        .iter()
+                        .filter(|name| extract_episode_num(name).is_some())
+                        .count();
+                    episodic * 2 >= list.len()
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+
+            self.conn.execute(
+                "UPDATE folders SET is_series = ?1 WHERE id = ?2",
+                params![if should_be_series { 1 } else { 0 }, fid],
+            )?;
+            if should_be_series {
+                marked += 1;
+            }
+        }
+        Ok(marked)
     }
 
     /// Only called after a full, non-cancelled scan completes: mark unseen files in this root as missing
@@ -1140,11 +1247,17 @@ impl Database {
                 .to_string_lossy()
                 .to_string();
             let has_thumb = thumbs_dir.join(format!("{}.jpg", f.id)).exists();
+            let folder_name = ctx
+                .folders_map
+                .get(&f.folder_id)
+                .map(|d| d.name.clone())
+                .unwrap_or_default();
 
             matched_files.push(FileEntry {
                 id: f.id,
                 root_id: f.root_id,
                 folder_id: f.folder_id,
+                folder_name,
                 rel_path: f.rel_path,
                 abs_path,
                 filename: f.filename,
@@ -1164,7 +1277,7 @@ impl Database {
             });
         }
 
-        // 排序
+        // Natural sorting (handles 1-3 vs 1-11, 第2集 vs 第10集, etc.)
         let sort_key = filter.sort_by.as_deref().unwrap_or("episode");
         match sort_key {
             "mtime" => matched_files.sort_by(|a, b| b.mtime.cmp(&a.mtime)),
@@ -1175,20 +1288,18 @@ impl Database {
                     .partial_cmp(&a.duration_sec.unwrap_or(0.0))
                     .unwrap_or(std::cmp::Ordering::Equal)
             }),
-            "name" => matched_files.sort_by(|a, b| {
-                a.filename
-                    .to_lowercase()
-                    .cmp(&b.filename.to_lowercase())
-            }),
+            "name" => matched_files.sort_by(|a, b| natural_cmp(&a.filename, &b.filename)),
             _ => matched_files.sort_by(|a, b| {
-                match (a.episode_num, b.episode_num) {
-                    (Some(ea), Some(eb)) => ea
-                        .partial_cmp(&eb)
+                let ea = extract_episode_num(&a.filename).or(a.episode_num);
+                let eb = extract_episode_num(&b.filename).or(b.episode_num);
+                match (ea, eb) {
+                    (Some(va), Some(vb)) => va
+                        .partial_cmp(&vb)
                         .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| a.filename.to_lowercase().cmp(&b.filename.to_lowercase())),
+                        .then_with(|| natural_cmp(&a.filename, &b.filename)),
                     (Some(_), None) => std::cmp::Ordering::Less,
                     (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (None, None) => a.filename.to_lowercase().cmp(&b.filename.to_lowercase()),
+                    (None, None) => natural_cmp(&a.filename, &b.filename),
                 }
             }),
         }
@@ -1235,7 +1346,7 @@ impl Database {
                     });
                 }
             }
-            series_cards.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+            series_cards.sort_by(|a, b| natural_cmp(&a.name, &b.name));
             final_files = standalone;
         } else {
             final_files = matched_files;
@@ -1321,7 +1432,7 @@ impl Database {
                         });
                     }
                 }
-                subfolders.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+                subfolders.sort_by(|a, b| natural_cmp(&a.name, &b.name));
             }
         }
 
@@ -1378,10 +1489,16 @@ impl Database {
                 .to_string();
             let has_thumb = thumbs_dir.join(format!("{}.jpg", f.id)).exists();
             let tags = ctx.build_file_badges(f.id, f.folder_id);
+            let folder_name = ctx
+                .folders_map
+                .get(&f.folder_id)
+                .map(|d| d.name.clone())
+                .unwrap_or_default();
             FileEntry {
                 id: f.id,
                 root_id: f.root_id,
                 folder_id: f.folder_id,
+                folder_name,
                 rel_path: f.rel_path,
                 abs_path,
                 filename: f.filename,

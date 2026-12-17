@@ -67,9 +67,13 @@ pub async fn run_server(
         .route("/api/scan/status", get(api_scan_status))
         .route("/api/scan/cancel", post(api_scan_cancel))
         .route("/api/roots/{id}", delete(api_delete_root))
-        // 文件夹树 & 剧集 & 文件夹标签
+        // Folders & series & folder tags
         .route("/api/folders", get(api_list_folders))
         .route("/api/folders/{id}/series", post(api_set_folder_series))
+        .route(
+            "/api/folders/{id}/children-series",
+            post(api_set_children_series),
+        )
         .route("/api/folders/{id}/tags", post(api_add_folder_tags))
         .route("/api/folders/{id}/tags/{tag_id}", delete(api_remove_folder_tag))
         .route("/api/folders/{id}/reveal", post(api_reveal_folder))
@@ -485,6 +489,18 @@ async fn api_set_folder_series(
     let db = state.db.lock().unwrap();
     match db.set_folder_series(id, req.is_series) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => err_response(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn api_set_children_series(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+    Json(req): Json<SeriesRequest>,
+) -> Response {
+    let db = state.db.lock().unwrap();
+    match db.set_children_series(id, req.is_series) {
+        Ok(updated) => Json(serde_json::json!({ "updated": updated })).into_response(),
         Err(e) => err_response(StatusCode::BAD_REQUEST, e),
     }
 }

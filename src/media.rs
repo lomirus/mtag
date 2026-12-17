@@ -199,9 +199,66 @@ pub fn generate_video_thumbnail(video_path: &Path, thumb_path: &Path, duration_s
     matches!(status, Ok(s) if s.success()) && thumb_path.exists()
 }
 
-/// 从文件名提取集数，用于《西部世界》第 1~10 集这类剧集的自然顺序排列
+/// Natural sort comparison: compares embedded numbers numerically so "1-3.mp4" < "1-11.mp4"
+pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let mut ia = a.chars().peekable();
+    let mut ib = b.chars().peekable();
+
+    loop {
+        match (ia.peek(), ib.peek()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(&ca), Some(&cb)) => {
+                if ca.is_ascii_digit() && cb.is_ascii_digit() {
+                    let mut na = String::new();
+                    while let Some(&c) = ia.peek() {
+                        if c.is_ascii_digit() {
+                            na.push(c);
+                            ia.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    let mut nb = String::new();
+                    while let Some(&c) = ib.peek() {
+                        if c.is_ascii_digit() {
+                            nb.push(c);
+                            ib.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    let ta = na.trim_start_matches('0');
+                    let tb = nb.trim_start_matches('0');
+                    let ord = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb));
+                    if ord != Ordering::Equal {
+                        return ord;
+                    }
+                    // Same numeric value: shorter zero-padding or exact length tie-break
+                    let len_ord = na.len().cmp(&nb.len());
+                    if len_ord != Ordering::Equal {
+                        return len_ord;
+                    }
+                } else {
+                    let la = ca.to_lowercase().next().unwrap_or(ca);
+                    let lb = cb.to_lowercase().next().unwrap_or(cb);
+                    ia.next();
+                    ib.next();
+                    if la != lb {
+                        return la.cmp(&lb);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Extract episode number from common naming patterns (S01E05, 1-11, EP05, 第1集, 01.mp4, etc.)
 pub fn extract_episode_num(filename: &str) -> Option<f64> {
     static RE_SEASON_EP: OnceLock<Regex> = OnceLock::new();
+    static RE_PAIR: OnceLock<Regex> = OnceLock::new();
     static RE_EP: OnceLock<Regex> = OnceLock::new();
     static RE_ZH: OnceLock<Regex> = OnceLock::new();
     static RE_LEADING_NUM: OnceLock<Regex> = OnceLock::new();
@@ -211,24 +268,38 @@ pub fn extract_episode_num(filename: &str) -> Option<f64> {
         .map(|s| s.to_string_lossy())
         .unwrap_or_default();
 
-    let re_se = RE_SEASON_EP.get_or_init(|| Regex::new(r"(?i)S(\d{1,2})\s*E(\d{1,4}(?:\.\d+)?)").unwrap());
+    let re_se =
+        RE_SEASON_EP.get_or_init(|| Regex::new(r"(?i)S(\d{1,2})\s*E(\d{1,4}(?:\.\d+)?)").unwrap());
     if let Some(cap) = re_se.captures(&stem) {
         let s: f64 = cap.get(1)?.as_str().parse().ok()?;
         let e: f64 = cap.get(2)?.as_str().parse().ok()?;
-        return Some(s * 1000.0 + e);
+        return Some(s * 10000.0 + e);
     }
 
-    let re_ep = RE_EP.get_or_init(|| Regex::new(r"(?i)(?:^|[\s._\-\[\(])(?:EP|E)(\d{1,4}(?:\.\d+)?)(?:$|[\s._\-\]\)])").unwrap());
+    // e.g. "1-1.mp4", "1-11.mp4", "2_05.mp4"
+    let re_pair = RE_PAIR
+        .get_or_init(|| Regex::new(r"^\s*(\d{1,3})\s*[-_]\s*(\d{1,4})(?:$|[\s._\-])").unwrap());
+    if let Some(cap) = re_pair.captures(&stem) {
+        let s: f64 = cap.get(1)?.as_str().parse().ok()?;
+        let e: f64 = cap.get(2)?.as_str().parse().ok()?;
+        return Some(s * 10000.0 + e);
+    }
+
+    let re_ep = RE_EP.get_or_init(|| {
+        Regex::new(r"(?i)(?:^|[\s._\-\[\(])(?:EP|E)(\d{1,4}(?:\.\d+)?)(?:$|[\s._\-\]\)])").unwrap()
+    });
     if let Some(cap) = re_ep.captures(&stem) {
         return cap.get(1)?.as_str().parse().ok();
     }
 
-    let re_zh = RE_ZH.get_or_init(|| Regex::new(r"第\s*(\d{1,4}(?:\.\d+)?)\s*[集话期話]").unwrap());
+    let re_zh =
+        RE_ZH.get_or_init(|| Regex::new(r"第\s*(\d{1,4}(?:\.\d+)?)\s*[集话期話]").unwrap());
     if let Some(cap) = re_zh.captures(&stem) {
         return cap.get(1)?.as_str().parse().ok();
     }
 
-    let re_lead = RE_LEADING_NUM.get_or_init(|| Regex::new(r"^\s*(\d{1,4})(?:$|[\s._\-])").unwrap());
+    let re_lead =
+        RE_LEADING_NUM.get_or_init(|| Regex::new(r"^\s*(\d{1,4})(?:$|[\s._\-])").unwrap());
     if let Some(cap) = re_lead.captures(&stem) {
         return cap.get(1)?.as_str().parse().ok();
     }

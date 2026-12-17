@@ -486,6 +486,7 @@ function renderListView(area, data) {
     `);
   }
 
+  const showFolderOrigin = state.folderId == null || hasActiveFilters();
   for (const f of data.files) {
     const selected = state.selectedFileId === f.id;
     const canThumb = f.has_thumb || f.media_type === "video" || f.media_type === "image";
@@ -498,12 +499,17 @@ function renderListView(area, data) {
         : f.ext
           ? f.ext.toUpperCase()
           : "-";
+    const originHtml =
+      showFolderOrigin && f.folder_name
+        ? `<span class="file-folder-pill" title="${escapeHtml(f.rel_path)}">${escapeHtml(f.folder_name)}</span>`
+        : "";
     rows.push(`
       <tr class="explorer-row ${selected ? "selected" : ""}" data-file-id="${f.id}">
         <td>
           <div class="name-cell">
             ${icon}
             <span class="truncate" title="${escapeHtml(f.rel_path)}">${escapeHtml(f.filename)}</span>
+            ${originHtml}
           </div>
         </td>
         <td class="muted">${escapeHtml(dim)}</td>
@@ -735,6 +741,16 @@ function renderInspector() {
           .join("")
       : `<span class="muted" style="font-size:12px;">${escapeHtml(t("noFolderTags"))}</span>`;
 
+    const hasSubfolders = state.folders.some((d) => d.parent_id === folder.id);
+    const childrenSeriesControls = hasSubfolders
+      ? `
+        <div class="insp-actions" style="margin-top:8px;">
+          <button type="button" class="btn-ghost" id="btn-children-series-on" style="height:26px;padding:0 9px;font-size:12px;">${escapeHtml(t("markChildrenSeries"))}</button>
+          <button type="button" class="btn-ghost" id="btn-children-series-off" style="height:26px;padding:0 9px;font-size:12px;">${escapeHtml(t("unmarkChildrenSeries"))}</button>
+        </div>
+      `
+      : "";
+
     insp.innerHTML = `
       <h3 class="insp-title">📁 ${escapeHtml(folder.name)}</h3>
       <div class="insp-actions">
@@ -746,6 +762,7 @@ function renderInspector() {
           <input type="checkbox" id="chk-folder-series" ${folder.is_series ? "checked" : ""} />
           <span>${escapeHtml(t("seriesModeCheckbox"))}</span>
         </label>
+        ${childrenSeriesControls}
       </div>
       <div>
         <div class="insp-section-title">${escapeHtml(t("folderTagsTitle"))}</div>
@@ -774,6 +791,24 @@ function renderInspector() {
       });
       await refreshAll();
     });
+    if ($("btn-children-series-on")) {
+      $("btn-children-series-on").addEventListener("click", async () => {
+        await api(`/api/folders/${folder.id}/children-series`, {
+          method: "POST",
+          body: JSON.stringify({ is_series: true }),
+        });
+        await refreshAll();
+      });
+    }
+    if ($("btn-children-series-off")) {
+      $("btn-children-series-off").addEventListener("click", async () => {
+        await api(`/api/folders/${folder.id}/children-series`, {
+          method: "POST",
+          body: JSON.stringify({ is_series: false }),
+        });
+        await refreshAll();
+      });
+    }
     insp.querySelectorAll("[data-rm-folder-tag]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         await api(`/api/folders/${folder.id}/tags/${btn.dataset.rmFolderTag}`, { method: "DELETE" });
