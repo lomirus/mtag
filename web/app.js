@@ -988,12 +988,11 @@ function renderContentArea(targetScrollTop = 0) {
 function renderTagInlineHtml(tags) {
   if (!tags || !tags.length) return `<span class="muted">-</span>`;
   return `<div class="tag-inline-list">${tags
-    .slice(0, 4)
     .map(
       (tag) =>
         `<span class="tag-badge ${tag.inherited ? "inherited" : ""} ${tag.source === "ai" ? "ai" : ""}" title="${escapeHtml(tag.full)}">${escapeHtml(tag.full)}</span>`
     )
-    .join("")}${tags.length > 4 ? `<span class="muted">+${tags.length - 4}</span>` : ""}</div>`;
+    .join("")}</div>`;
 }
 
 function renderListRowHtml(item, showFolderOrigin) {
@@ -1015,7 +1014,7 @@ function renderListRowHtml(item, showFolderOrigin) {
         <td class="muted">${escapeHtml(t("folderKind", { count: d.file_count }))}</td>
         <td class="muted">${d.total_duration_sec > 0 ? formatDuration(d.total_duration_sec) : "-"}</td>
         <td class="muted">${d.total_size > 0 ? formatSize(d.total_size) : "-"}</td>
-        <td>${renderTagInlineHtml(d.tags)}</td>
+        <td class="tags-cell">${renderTagInlineHtml(d.tags)}</td>
       </tr>
     `;
   }
@@ -1037,7 +1036,7 @@ function renderListRowHtml(item, showFolderOrigin) {
         <td class="muted">${escapeHtml(t("seriesCollection"))}</td>
         <td class="muted">${s.total_duration_sec > 0 ? formatDuration(s.total_duration_sec) : "-"}</td>
         <td class="muted">${formatSize(s.total_size)}</td>
-        <td>${renderTagInlineHtml(s.tags)}</td>
+        <td class="tags-cell">${renderTagInlineHtml(s.tags)}</td>
       </tr>
     `;
   }
@@ -1069,7 +1068,7 @@ function renderListRowHtml(item, showFolderOrigin) {
       <td class="muted">${escapeHtml(dim)}</td>
       <td class="muted">${formatDuration(f.duration_sec)}</td>
       <td class="muted">${formatSize(f.size)}</td>
-      <td>${renderTagInlineHtml(f.tags)}</td>
+      <td class="tags-cell">${renderTagInlineHtml(f.tags)}</td>
     </tr>
   `;
 }
@@ -1115,11 +1114,11 @@ function renderListView(area, data, gen, targetScrollTop) {
     <table class="explorer-table">
       <thead>
         <tr>
-          <th class="${sortCls("episode")}" data-sort-col="episode" style="width:38%">${escapeHtml(t("colName"))}${sortArrow("episode")}</th>
-          <th class="${sortCls("resolution")}" data-sort-col="resolution" style="width:14%">${escapeHtml(t("colSpec"))}${sortArrow("resolution")}</th>
-          <th class="${sortCls("duration")}" data-sort-col="duration" style="width:9%">${escapeHtml(t("colDuration"))}${sortArrow("duration")}</th>
-          <th class="${sortCls("size")}" data-sort-col="size" style="width:10%">${escapeHtml(t("colSize"))}${sortArrow("size")}</th>
-          <th style="width:29%">${escapeHtml(t("colTags"))}</th>
+          <th class="${sortCls("episode")}" data-sort-col="episode" style="width:36%">${escapeHtml(t("colName"))}${sortArrow("episode")}</th>
+          <th class="${sortCls("resolution")}" data-sort-col="resolution" style="width:10%">${escapeHtml(t("colSpec"))}${sortArrow("resolution")}</th>
+          <th class="${sortCls("duration")}" data-sort-col="duration" style="width:8%">${escapeHtml(t("colDuration"))}${sortArrow("duration")}</th>
+          <th class="${sortCls("size")}" data-sort-col="size" style="width:8%">${escapeHtml(t("colSize"))}${sortArrow("size")}</th>
+          <th style="width:38%">${escapeHtml(t("colTags"))}</th>
         </tr>
       </thead>
       <tbody id="explorer-tbody">${initialHtml.join("")}</tbody>
