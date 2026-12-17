@@ -1147,11 +1147,17 @@ body.resizing * {
   font-size: 11.5px;
   color: var(--text-secondary);
   flex-shrink: 0;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
 }
 
-.status-error {
-  color: var(--danger);
-  font-weight: 500;
+.statusbar.status-error {
+  background: var(--danger);
+  border-top-color: var(--danger);
+  color: #ffffff;
+}
+
+.statusbar.status-error .muted {
+  color: rgba(255, 255, 255, 0.82);
 }
 
 /* 极简弹窗 */

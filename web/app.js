@@ -65,7 +65,10 @@ async function api(path, options = {}) {
 function setStatus(text, isError = false) {
   const el = $("status-left");
   el.textContent = text;
-  el.classList.toggle("status-error", Boolean(isError));
+  const bar = el.closest(".statusbar");
+  if (bar) {
+    bar.classList.toggle("status-error", Boolean(isError));
+  }
 }
 
 function formatSize(bytes) {
