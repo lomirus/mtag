@@ -16,6 +16,8 @@ const state = {
   roots: [],
   folders: [],
   expandedFolders: new Set(),
+  dimCollapsePrefs: {}, // `${rootId}:${dim}` -> boolean (true = collapsed)
+  expandedMoreDims: new Set(), // `${rootId}:${dim}` -> show all items beyond initial cap
   tags: [],
   stats: null,
   browseData: null,
@@ -149,6 +151,13 @@ function loadViewPrefs() {
     const savedCollapse = localStorage.getItem("mtag_collapse_series");
     if (savedCollapse === "0" || savedCollapse === "1") {
       state.collapseSeries = savedCollapse === "1";
+    }
+    const savedDimPrefs = localStorage.getItem("mtag_dim_collapse");
+    if (savedDimPrefs) {
+      const parsed = JSON.parse(savedDimPrefs);
+      if (parsed && typeof parsed === "object") {
+        state.dimCollapsePrefs = parsed;
+      }
     }
   } catch {}
   syncCollapseButton();
@@ -336,10 +345,28 @@ function syncFolderTreeActive() {
 }
 
 function syncTagFacetClasses() {
-  document.querySelectorAll("#tag-facets .filter-chip").forEach((btn) => {
+  document.querySelectorAll("#tag-facets .filter-chip[data-tag]").forEach((btn) => {
     const full = btn.dataset.tag;
     btn.classList.toggle("active", state.tagsAll.includes(full));
     btn.classList.toggle("excluded", state.tagsExclude.includes(full));
+  });
+  document.querySelectorAll("#tag-facets .dim-group[data-dim]").forEach((grp) => {
+    const dim = grp.dataset.dim;
+    const prefix = `${dim}:`;
+    const incCount = state.tagsAll.filter((tag) => tag.startsWith(prefix)).length;
+    const excCount = state.tagsExclude.filter((tag) => tag.startsWith(prefix)).length;
+    const dot = grp.querySelector(".dim-active-dot");
+    if (!dot) return;
+    const total = incCount + excCount;
+    if (total > 0) {
+      dot.textContent = String(total);
+      dot.classList.remove("hidden");
+      dot.classList.toggle("has-exclude", incCount === 0 && excCount > 0);
+    } else {
+      dot.textContent = "";
+      dot.classList.add("hidden");
+      dot.classList.remove("has-exclude");
+    }
   });
 }
 
@@ -576,6 +603,31 @@ function renderFolderTree() {
   });
 }
 
+const DIM_AUTO_COLLAPSE_THRESHOLD = 12;
+const DIM_VISIBLE_CAP = 20;
+
+function dimPrefKey(dim) {
+  return `${state.rootId ?? 0}:${dim}`;
+}
+
+function saveDimCollapsePrefs() {
+  try {
+    localStorage.setItem("mtag_dim_collapse", JSON.stringify(state.dimCollapsePrefs));
+  } catch {}
+}
+
+function isDimCollapsed(dim, list) {
+  const key = dimPrefKey(dim);
+  if (Object.prototype.hasOwnProperty.call(state.dimCollapsePrefs, key)) {
+    return Boolean(state.dimCollapsePrefs[key]);
+  }
+  const hasActive = list.some(
+    (tag) => state.tagsAll.includes(tag.full) || state.tagsExclude.includes(tag.full)
+  );
+  if (hasActive) return false;
+  return list.length > DIM_AUTO_COLLAPSE_THRESHOLD;
+}
+
 function renderTagFacets() {
   const container = $("tag-facets");
   if (!state.tags.length) {
@@ -591,24 +643,91 @@ function renderTagFacets() {
 
   const parts = [];
   for (const [dim, list] of byDim.entries()) {
-    const chips = list
-      .map((tag) => {
-        const isInc = state.tagsAll.includes(tag.full);
-        const isExc = state.tagsExclude.includes(tag.full);
-        const cls = isInc ? "active" : isExc ? "excluded" : "";
-        return `<button type="button" class="filter-chip ${cls}" data-tag="${escapeHtml(tag.full)}" title="${escapeHtml(tag.full)} (${tag.file_count})">${escapeHtml(tag.name)} <span class="muted-count">${tag.file_count}</span></button>`;
-      })
-      .join("");
+    const key = dimPrefKey(dim);
+    const collapsed = isDimCollapsed(dim, list);
+    const incCount = list.filter((tag) => state.tagsAll.includes(tag.full)).length;
+    const excCount = list.filter((tag) => state.tagsExclude.includes(tag.full)).length;
+    const activeTotal = incCount + excCount;
+
+    let bodyHtml = "";
+    if (!collapsed) {
+      const showAll = state.expandedMoreDims.has(key) || list.length <= DIM_VISIBLE_CAP;
+      let visibleList = list;
+      let hiddenCount = 0;
+
+      if (!showAll) {
+        const top = list.slice(0, DIM_VISIBLE_CAP);
+        const topSet = new Set(top.map((tag) => tag.full));
+        const extraActive = list
+          .slice(DIM_VISIBLE_CAP)
+          .filter(
+            (tag) =>
+              !topSet.has(tag.full) &&
+              (state.tagsAll.includes(tag.full) || state.tagsExclude.includes(tag.full))
+          );
+        visibleList = [...top, ...extraActive];
+        hiddenCount = list.length - visibleList.length;
+      }
+
+      const chips = visibleList
+        .map((tag) => {
+          const isInc = state.tagsAll.includes(tag.full);
+          const isExc = state.tagsExclude.includes(tag.full);
+          const cls = isInc ? "active" : isExc ? "excluded" : "";
+          return `<button type="button" class="filter-chip ${cls}" data-tag="${escapeHtml(tag.full)}" title="${escapeHtml(tag.full)} (${tag.file_count})">${escapeHtml(tag.name)} <span class="muted-count">${tag.file_count}</span></button>`;
+        })
+        .join("");
+
+      const moreBtn =
+        hiddenCount > 0
+          ? `<button type="button" class="filter-chip filter-chip-more" data-dim-more="${escapeHtml(dim)}">${escapeHtml(t("tagsShowMore", { count: hiddenCount }))}</button>`
+          : list.length > DIM_VISIBLE_CAP
+            ? `<button type="button" class="filter-chip filter-chip-more" data-dim-less="${escapeHtml(dim)}">${escapeHtml(t("tagsShowLess"))}</button>`
+            : "";
+
+      bodyHtml = `<div class="chip-group" style="padding:0 2px;">${chips}${moreBtn}</div>`;
+    }
+
     parts.push(`
-      <div>
-        <div class="dim-group-title">${escapeHtml(dim)}</div>
-        <div class="chip-group" style="padding:0;">${chips}</div>
+      <div class="dim-group" data-dim="${escapeHtml(dim)}">
+        <button type="button" class="dim-group-toggle" data-toggle-dim="${escapeHtml(dim)}" aria-expanded="${collapsed ? "false" : "true"}">
+          <span class="dim-caret">${collapsed ? "▸" : "▾"}</span>
+          <span class="dim-name" title="${escapeHtml(dim)}">${escapeHtml(dim)}</span>
+          <span class="dim-active-dot ${activeTotal > 0 ? "" : "hidden"} ${incCount === 0 && excCount > 0 ? "has-exclude" : ""}">${activeTotal > 0 ? activeTotal : ""}</span>
+          <span class="muted-count">${list.length}</span>
+        </button>
+        ${bodyHtml}
       </div>
     `);
   }
   container.innerHTML = parts.join("");
 
-  container.querySelectorAll(".filter-chip").forEach((btn) => {
+  container.querySelectorAll("[data-toggle-dim]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const dim = btn.dataset.toggleDim;
+      const list = byDim.get(dim) || [];
+      const currentlyCollapsed = isDimCollapsed(dim, list);
+      state.dimCollapsePrefs[dimPrefKey(dim)] = !currentlyCollapsed;
+      saveDimCollapsePrefs();
+      renderTagFacets();
+    });
+  });
+
+  container.querySelectorAll("[data-dim-more]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.expandedMoreDims.add(dimPrefKey(btn.dataset.dimMore));
+      renderTagFacets();
+    });
+  });
+
+  container.querySelectorAll("[data-dim-less]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.expandedMoreDims.delete(dimPrefKey(btn.dataset.dimLess));
+      renderTagFacets();
+    });
+  });
+
+  container.querySelectorAll(".filter-chip[data-tag]").forEach((btn) => {
     const full = btn.dataset.tag;
     btn.addEventListener("click", () => toggleTagInclude(full));
     btn.addEventListener("contextmenu", (e) => {
