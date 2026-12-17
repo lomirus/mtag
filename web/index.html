@@ -61,6 +61,19 @@
         </button>
         <button
           type="button"
+          id="btn-check"
+          class="icon-toggle-btn tooltip-end"
+          data-i18n-tooltip="checkTitle"
+          data-tooltip="Check tag rules and library integrity"
+          aria-label="Check"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 11l3 3L22 4"></path>
+            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
+          </svg>
+        </button>
+        <button
+          type="button"
           id="btn-settings"
           class="icon-toggle-btn tooltip-end"
           data-i18n-tooltip="settingsTitle"
@@ -237,9 +250,77 @@
           </div>
           <div id="settings-roots-list" class="roots-list"></div>
         </div>
+
+        <div id="settings-root-opts-section" class="hidden">
+          <div class="setting-divider" style="margin: 14px 0 12px;"></div>
+          <div class="insp-section-title" id="settings-root-opts-title">Current Directory Options</div>
+          <label class="toggle-inline" style="margin-bottom: 10px;">
+            <input type="checkbox" id="chk-root-auto-aspect" />
+            <span data-i18n="settingsAutoAspect">Automatically derive video aspect ratio tag (Landscape / Portrait / Square)</span>
+          </label>
+
+          <div class="insp-section-title" style="margin-top: 12px;" data-i18n="settingsTagRules">TAG VALIDATION RULES</div>
+          <div id="settings-rules-list" class="rules-list"></div>
+          <div class="rule-add-form">
+            <div class="rule-add-row">
+              <input
+                type="text"
+                id="input-rule-dim"
+                class="text-input"
+                style="height:28px;flex:1;"
+                data-i18n-placeholder="ruleDimPlaceholder"
+                placeholder="Dimension, e.g. quality"
+                autocomplete="off"
+              />
+              <label class="toggle-inline rule-flag">
+                <input type="checkbox" id="chk-rule-required" checked />
+                <span data-i18n="ruleRequired">Required</span>
+              </label>
+              <label class="toggle-inline rule-flag">
+                <input type="checkbox" id="chk-rule-single" />
+                <span data-i18n="ruleSingle">Single</span>
+              </label>
+            </div>
+            <div class="rule-add-row">
+              <input
+                type="text"
+                id="input-rule-allow"
+                class="text-input"
+                style="height:28px;flex:1;"
+                data-i18n-placeholder="ruleAllowPlaceholder"
+                placeholder="Optional allowed values, comma-separated"
+                autocomplete="off"
+              />
+              <button type="button" id="btn-add-rule" class="btn-ghost" style="height:28px;padding:0 12px;font-size:12px;" data-i18n="addBtn">Add</button>
+            </div>
+            <div id="settings-rule-msg" class="form-msg"></div>
+          </div>
+        </div>
       </div>
       <div class="modal-footer">
         <button type="button" class="btn-primary" id="btn-done-settings" data-i18n="close">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Library check report modal -->
+  <div id="modal-check" class="modal-backdrop hidden">
+    <div class="modal-card check-modal-card">
+      <div class="modal-header">
+        <span id="check-modal-title" data-i18n="checkModalTitle">Library Check Report</span>
+        <button type="button" class="icon-close" id="btn-close-check">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div id="check-summary" class="check-summary"></div>
+        <div id="check-issues-list" class="check-issues-list"></div>
+      </div>
+      <div class="modal-footer">
+        <label class="toggle-inline" style="margin-right:auto;">
+          <input type="checkbox" id="chk-check-disk" />
+          <span data-i18n="checkVerifyDisk">Also verify files on disk</span>
+        </label>
+        <button type="button" class="btn-ghost" id="btn-rerun-check" data-i18n="checkRerun">Run Again</button>
+        <button type="button" class="btn-primary" id="btn-done-check" data-i18n="close">Close</button>
       </div>
     </div>
   </div>

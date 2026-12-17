@@ -8,7 +8,7 @@ mod server;
 
 use anyhow::{Result, anyhow};
 use clap::Parser;
-use cli::{Cli, Commands};
+use cli::{Cli, Commands, RulesAction};
 use config::{AppPaths, normalize_abs_path};
 use db::{BatchOp, Database, FileFilter};
 use scanner::{ScanOptions, scan_directory};
@@ -73,7 +73,11 @@ async fn main() -> Result<()> {
                 println!("No mounted roots yet. Use `mtag scan <directory>` to add one.");
             } else {
                 for r in roots {
-                    println!("[#{}] {}  ({} files)  {}", r.id, r.name, r.file_count, r.path);
+                    let aa = if r.auto_aspect { " [auto-aspect]" } else { "" };
+                    println!(
+                        "[#{}] {}  ({} files){}  {}",
+                        r.id, r.name, r.file_count, aa, r.path
+                    );
                 }
             }
         }
@@ -86,6 +90,152 @@ async fn main() -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&updated)?);
             } else {
                 println!("[#{}] Renamed to \"{}\"  ({})", updated.id, updated.name, updated.path);
+            }
+        }
+
+        Commands::RootConfig { root, auto_aspect } => {
+            let db = Database::open(&paths.db_path)?;
+            let root_id = db.resolve_root_spec(&root)?;
+            let updated = if auto_aspect.is_some() {
+                db.update_root(root_id, None, auto_aspect)?
+            } else {
+                db.get_root(root_id)?
+                    .ok_or_else(|| anyhow!("Root ID {} not found", root_id))?
+            };
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&updated)?);
+            } else {
+                println!(
+                    "[#{}] {}  auto_aspect={}  ({})",
+                    updated.id, updated.name, updated.auto_aspect, updated.path
+                );
+            }
+        }
+
+        Commands::Rules { action } => {
+            let db = Database::open(&paths.db_path)?;
+            match action {
+                RulesAction::List { root } => {
+                    let root_id = match root.as_deref() {
+                        Some(spec) => Some(db.resolve_root_spec(spec)?),
+                        None => None,
+                    };
+                    let rules = db.list_root_rules(root_id)?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&rules)?);
+                    } else if rules.is_empty() {
+                        println!("No tag validation rules configured.");
+                    } else {
+                        for r in rules {
+                            let mut flags = Vec::new();
+                            if r.required {
+                                flags.push("required");
+                            }
+                            if r.single {
+                                flags.push("single");
+                            }
+                            let allow_str = if r.allowed_values.is_empty() {
+                                String::new()
+                            } else {
+                                format!("  allow=[{}]", r.allowed_values.join(", "))
+                            };
+                            println!(
+                                "[root #{}] {}  ({}){}",
+                                r.root_id,
+                                r.dimension,
+                                flags.join(", "),
+                                allow_str
+                            );
+                        }
+                    }
+                }
+                RulesAction::Set {
+                    root,
+                    dimension,
+                    required,
+                    single,
+                    allow,
+                } => {
+                    let root_id = db.resolve_root_spec(&root)?;
+                    let rule = db.upsert_root_rule(root_id, &dimension, required, single, &allow)?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&rule)?);
+                    } else {
+                        println!(
+                            "Saved rule on root #{}: {} (required={}, single={}, allow=[{}])",
+                            rule.root_id,
+                            rule.dimension,
+                            rule.required,
+                            rule.single,
+                            rule.allowed_values.join(", ")
+                        );
+                    }
+                }
+                RulesAction::Remove { root, dimension } => {
+                    let root_id = db.resolve_root_spec(&root)?;
+                    let removed = db.delete_root_rule(root_id, &dimension)?;
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::json!({
+                                "root_id": root_id,
+                                "dimension": dimension,
+                                "removed": removed
+                            })
+                        );
+                    } else if removed {
+                        println!("Removed rule '{}' from root #{}", dimension, root_id);
+                    } else {
+                        println!("No rule '{}' found on root #{}", dimension, root_id);
+                    }
+                }
+            }
+        }
+
+        Commands::Check {
+            root,
+            verify_disk,
+            all,
+            limit,
+            strict,
+        } => {
+            let db = Database::open(&paths.db_path)?;
+            let root_id = match root.as_deref() {
+                Some(spec) => Some(db.resolve_root_spec(spec)?),
+                None => None,
+            };
+            let report = db.check_library(root_id, verify_disk)?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                let shown = if all {
+                    report.issues.len()
+                } else {
+                    report.issues.len().min(limit)
+                };
+                for issue in report.issues.iter().take(shown) {
+                    println!(
+                        "{}[{}]: [{}] {} — {}",
+                        issue.severity,
+                        issue.code,
+                        issue.root_name,
+                        issue.rel_path,
+                        issue.detail
+                    );
+                }
+                if report.issues.len() > shown {
+                    println!(
+                        "... and {} more issues (pass `--all` or `--json` to inspect everything)",
+                        report.issues.len() - shown
+                    );
+                }
+                println!(
+                    "Checked {} files: {} error(s), {} warning(s)",
+                    report.checked_files, report.error_count, report.warning_count
+                );
+            }
+            if strict && report.error_count > 0 {
+                std::process::exit(1);
             }
         }
 

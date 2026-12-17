@@ -4,7 +4,9 @@ use std::path::PathBuf;
 const MAIN_AFTER_LONG_HELP: &str = "\
 CONCEPTS & RULES:
   - Read-only guarantee: mtag NEVER modifies source media files or writes sidecars into media folders.
-  - Per-root libraries: Each mounted root directory acts as an independent library with its own isolated tags and views. Pass `--root <ID|NAME|PATH>` to scope CLI queries to one root.
+  - Per-root libraries: Each mounted root directory acts as an independent library with its own isolated tags, optional auto-aspect facet, and validation rules. Pass `--root <ID|NAME|PATH>` to scope CLI queries.
+  - Built-in auto-aspect: Enable per root via `mtag root-config <ROOT> --auto-aspect true` to derive virtual `@aspect:landscape|portrait|square` tags directly from probed width/height (does not affect `--untagged`).
+  - Tag rules & lint: Configure required/single/allowed constraints per root via `mtag rules ...` and run `mtag check` (like `cargo check`) to detect missing required tags, duplicates, invalid values, or library health issues.
   - Tag format: `dimension:name` (e.g. `genre:scifi`, `actor:Alice`). If no colon is given, dimension defaults to `tag`.
   - Tag inheritance: Tags attached to a folder are automatically inherited by all files inside (and nested subfolders).
   - Provenance protection: Tags with `--source manual` are never overwritten by `--source ai`.
@@ -16,6 +18,7 @@ TYPICAL AI / AUTOMATION WORKFLOW:
   3. Inspect folders:    mtag --json folders --root 1
   4. Find untagged:      mtag --json list --root 1 --untagged --limit 50
   5. Bulk apply tags:    mtag batch --file updates.json
+  6. Verify compliance:  mtag --json check --root 1
   Run `mtag <subcommand> --help` for exact JSON schemas and examples.";
 
 const LIST_AFTER_LONG_HELP: &str = "\
@@ -94,6 +97,49 @@ EXAMPLES:
   mtag --json batch --file updates.json
   cat updates.json | mtag --json batch";
 
+const CHECK_AFTER_LONG_HELP: &str = "\
+JSON OUTPUT SCHEMA (`mtag --json check ...`):
+  {
+    \"checked_files\": 4900,
+    \"error_count\": 1,
+    \"warning_count\": 0,
+    \"issues\": [
+      {
+        \"severity\": \"error\",
+        \"code\": \"missing_required_dimension\",
+        \"root_id\": 1,
+        \"root_name\": \"AI Dramas\",
+        \"file_id\": 42,
+        \"folder_id\": 10,
+        \"rel_path\": \"Show/1.mp4\",
+        \"dimension\": \"quality\",
+        \"detail\": \"Missing required dimension 'quality'\"
+      }
+    ]
+  }
+
+ISSUE CODES:
+  Errors (from configured `mtag rules`):
+    - missing_required_dimension
+    - duplicate_single_dimension
+    - invalid_tag_value
+  Warnings (built-in library integrity checks):
+    - missing_file (pass `--verify-disk` to also stat every file on disk)
+    - unprobed_media
+    - redundant_file_tag
+
+EXAMPLES:
+  mtag check --root 1
+  mtag --json check --root 1 --verify-disk
+  mtag check --root 1 --strict";
+
+const RULES_AFTER_LONG_HELP: &str = "\
+EXAMPLES:
+  mtag rules list --root 1
+  mtag rules set 1 quality --required --single --allow good,normal
+  mtag rules set 4 character --required
+  mtag rules remove 1 quality";
+
 #[derive(Parser, Debug)]
 #[command(
     name = "mtag",
@@ -150,6 +196,42 @@ pub enum Commands {
         root: String,
         /// New display alias
         name: String,
+    },
+
+    /// View or update per-root options (e.g. built-in virtual aspect-ratio facet)
+    RootConfig {
+        /// Target root (numeric ID, current alias, or path)
+        root: String,
+        /// Enable or disable built-in virtual aspect-ratio facet (`@aspect:landscape|portrait|square`)
+        #[arg(long)]
+        auto_aspect: Option<bool>,
+    },
+
+    /// Manage per-root tag validation rules (required, single-value, allowed values)
+    #[command(after_long_help = RULES_AFTER_LONG_HELP)]
+    Rules {
+        #[command(subcommand)]
+        action: RulesAction,
+    },
+
+    /// Check library against tag rules and integrity constraints (like `cargo check`)
+    #[command(after_long_help = CHECK_AFTER_LONG_HELP)]
+    Check {
+        /// Scope check to a single mounted root (numeric ID, alias, or path)
+        #[arg(long)]
+        root: Option<String>,
+        /// Also verify every indexed file still exists on disk
+        #[arg(long)]
+        verify_disk: bool,
+        /// Print all issues instead of capping terminal output (default limit: 50)
+        #[arg(long)]
+        all: bool,
+        /// Maximum number of issues to print in human-readable mode
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        /// Exit with non-zero code (1) if any errors are found
+        #[arg(long)]
+        strict: bool,
     },
 
     /// List all folders in the library tree (with series flags, counts, and tags)
@@ -244,5 +326,38 @@ pub enum Commands {
         /// Scope to a single mounted root (numeric ID, root name, or path)
         #[arg(long)]
         root: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RulesAction {
+    /// List configured tag rules
+    List {
+        /// Optional root filter (numeric ID, alias, or path)
+        #[arg(long)]
+        root: Option<String>,
+    },
+    /// Create or update a dimension validation rule on a root
+    Set {
+        /// Target root (numeric ID, alias, or path)
+        root: String,
+        /// Tag dimension name (e.g. quality, work, character)
+        dimension: String,
+        /// Require every file to have at least one tag in this dimension
+        #[arg(long, default_value_t = false)]
+        required: bool,
+        /// Allow at most one tag in this dimension per file
+        #[arg(long, default_value_t = false)]
+        single: bool,
+        /// Comma-separated whitelist of allowed tag values (empty = unrestricted)
+        #[arg(long, value_delimiter = ',')]
+        allow: Vec<String>,
+    },
+    /// Remove a dimension validation rule from a root
+    Remove {
+        /// Target root (numeric ID, alias, or path)
+        root: String,
+        /// Tag dimension name to remove
+        dimension: String,
     },
 }

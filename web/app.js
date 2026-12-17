@@ -20,6 +20,9 @@ const state = {
   expandedMoreDims: new Set(), // `${rootId}:${dim}` -> show all items beyond initial cap
   tags: [],
   facetTags: null,
+  rootRules: [],
+  lastCheckReport: null,
+  statusClickHandler: null,
   stats: null,
   browseData: null,
 
@@ -66,13 +69,42 @@ async function api(path, options = {}) {
   return res.json();
 }
 
-function setStatus(text, isError = false) {
+function setStatus(text, level = "normal", { onClick = null } = {}) {
   const el = $("status-left");
   el.textContent = text;
+  state.statusClickHandler = onClick;
+  el.classList.toggle("clickable", Boolean(onClick));
+  const resolved = level === true ? "error" : level === false ? "normal" : level;
   const bar = el.closest(".statusbar");
   if (bar) {
-    bar.classList.toggle("status-error", Boolean(isError));
+    bar.classList.toggle("status-error", resolved === "error");
+    bar.classList.toggle("status-warning", resolved === "warning");
   }
+}
+
+function formatDimLabel(dim) {
+  if (dim === "@aspect") return t("aspectDim");
+  return dim;
+}
+
+function formatTagValueLabel(dim, name) {
+  if (dim === "@aspect") {
+    if (name === "landscape") return t("aspectLandscape");
+    if (name === "portrait") return t("aspectPortrait");
+    if (name === "square") return t("aspectSquare");
+  }
+  return name;
+}
+
+function formatTagFullLabel(full) {
+  const idx = full.indexOf(":");
+  if (idx < 0) return full;
+  const dim = full.slice(0, idx);
+  const name = full.slice(idx + 1);
+  if (dim === "@aspect") {
+    return `${formatDimLabel(dim)}:${formatTagValueLabel(dim, name)}`;
+  }
+  return full;
 }
 
 function formatSize(bytes) {
@@ -301,6 +333,7 @@ async function refreshMeta() {
     state.folders = [];
     state.tags = [];
     state.facetTags = [];
+    state.rootRules = [];
     $("stat-all").textContent = "0";
     $("stat-untagged").textContent = "0";
     renderRootSwitcher();
@@ -308,18 +341,21 @@ async function refreshMeta() {
     renderTagFacets();
     renderTagSuggestions();
     renderSettingsRoots();
+    renderSettingsRootOptions();
     return;
   }
 
   const rootQ = `?root_id=${encodeURIComponent(state.rootId)}`;
-  const [stats, folders, tags] = await Promise.all([
+  const [stats, folders, tags, rules] = await Promise.all([
     api(`/api/stats${rootQ}`),
     api(`/api/folders${rootQ}`),
     api(`/api/tags${rootQ}`),
+    api(`/api/roots/${state.rootId}/rules`).catch(() => []),
   ]);
   state.stats = stats;
   state.folders = folders;
   state.tags = tags;
+  state.rootRules = Array.isArray(rules) ? rules : [];
 
   if (state.folderId != null && !folders.some((f) => f.id === state.folderId)) {
     state.folderId = null;
@@ -340,6 +376,7 @@ async function refreshMeta() {
   }
   renderTagSuggestions();
   renderSettingsRoots();
+  renderSettingsRootOptions();
 }
 
 function syncFolderTreeActive() {
@@ -484,6 +521,7 @@ function rerenderDynamicViews() {
   renderContentArea();
   renderInspector();
   renderSettingsRoots();
+  renderSettingsRootOptions();
 
   if (state.browseData) {
     const totalCount =
@@ -684,7 +722,9 @@ function renderTagFacets() {
           const isInc = state.tagsAll.includes(tag.full);
           const isExc = state.tagsExclude.includes(tag.full);
           const cls = isInc ? "active" : isExc ? "excluded" : "";
-          return `<button type="button" class="filter-chip ${cls}" data-tag="${escapeHtml(tag.full)}" title="${escapeHtml(tag.full)} (${tag.file_count})">${escapeHtml(tag.name)} <span class="muted-count">${tag.file_count}</span></button>`;
+          const valLabel = formatTagValueLabel(tag.dimension, tag.name);
+          const fullLabel = formatTagFullLabel(tag.full);
+          return `<button type="button" class="filter-chip ${cls}" data-tag="${escapeHtml(tag.full)}" title="${escapeHtml(fullLabel)} (${tag.file_count})">${escapeHtml(valLabel)} <span class="muted-count">${tag.file_count}</span></button>`;
         })
         .join("");
 
@@ -698,11 +738,12 @@ function renderTagFacets() {
       bodyHtml = `<div class="chip-group" style="padding:0 2px;">${chips}${moreBtn}</div>`;
     }
 
+    const dimLabel = formatDimLabel(dim);
     parts.push(`
       <div class="dim-group" data-dim="${escapeHtml(dim)}">
         <button type="button" class="dim-group-toggle" data-toggle-dim="${escapeHtml(dim)}" aria-expanded="${collapsed ? "false" : "true"}">
           <span class="dim-caret">${collapsed ? "▸" : "▾"}</span>
-          <span class="dim-name" title="${escapeHtml(dim)}">${escapeHtml(dim)}</span>
+          <span class="dim-name" title="${escapeHtml(dimLabel)}">${escapeHtml(dimLabel)}</span>
           <span class="dim-active-dot ${activeTotal > 0 ? "" : "hidden"} ${incCount === 0 && excCount > 0 ? "has-exclude" : ""}">${activeTotal > 0 ? activeTotal : ""}</span>
           <span class="muted-count">${list.length}</span>
         </button>
@@ -750,6 +791,7 @@ function renderTagFacets() {
 function renderTagSuggestions() {
   const dl = $("tag-suggestions");
   dl.innerHTML = state.tags
+    .filter((tag) => tag.dimension !== "@aspect")
     .map((tag) => `<option value="${escapeHtml(tag.full)}"></option>`)
     .join("");
 }
@@ -809,10 +851,10 @@ function renderActiveFiltersBar() {
     pills.push(`<span class="active-pill">${escapeHtml(t("filterUntaggedOnly"))} <button data-clear="untagged">&times;</button></span>`);
   }
   for (const tag of state.tagsAll) {
-    pills.push(`<span class="active-pill include">${escapeHtml(t("filterInclude", { tag }))} <button data-clear-inc="${escapeHtml(tag)}">&times;</button></span>`);
+    pills.push(`<span class="active-pill include">${escapeHtml(t("filterInclude", { tag: formatTagFullLabel(tag) }))} <button data-clear-inc="${escapeHtml(tag)}">&times;</button></span>`);
   }
   for (const x of state.tagsExclude) {
-    pills.push(`<span class="active-pill exclude">${escapeHtml(t("filterExclude", { tag: x }))} <button data-clear-exc="${escapeHtml(x)}">&times;</button></span>`);
+    pills.push(`<span class="active-pill exclude">${escapeHtml(t("filterExclude", { tag: formatTagFullLabel(x) }))} <button data-clear-exc="${escapeHtml(x)}">&times;</button></span>`);
   }
   if (state.query.trim()) {
     pills.push(`<span class="active-pill">${escapeHtml(t("filterSearch", { q: state.query.trim() }))} <button data-clear="query">&times;</button></span>`);
@@ -1564,16 +1606,203 @@ function renderSettingsRoots() {
   });
 }
 
+function renderSettingsRootOptions() {
+  const sec = $("settings-root-opts-section");
+  if (!sec) return;
+  const currentRoot = state.roots.find((r) => r.id === state.rootId);
+  if (!currentRoot) {
+    sec.classList.add("hidden");
+    return;
+  }
+  sec.classList.remove("hidden");
+  $("settings-root-opts-title").textContent = t("settingsRootOptsTitle", { name: currentRoot.name });
+  $("chk-root-auto-aspect").checked = Boolean(currentRoot.auto_aspect);
+
+  const listEl = $("settings-rules-list");
+  if (!state.rootRules.length) {
+    listEl.innerHTML = `<div class="muted" style="font-size:12px;">${escapeHtml(t("settingsNoRules"))}</div>`;
+    return;
+  }
+  listEl.innerHTML = state.rootRules
+    .map((rule) => {
+      const badges = [];
+      if (rule.required) badges.push(`<span class="rule-badge">${escapeHtml(t("ruleRequired"))}</span>`);
+      if (rule.single) badges.push(`<span class="rule-badge">${escapeHtml(t("ruleSingle"))}</span>`);
+      if (rule.allowed_values && rule.allowed_values.length) {
+        badges.push(
+          `<span class="rule-badge">${escapeHtml(t("ruleAllowLabel", { values: rule.allowed_values.join(", ") }))}</span>`
+        );
+      }
+      return `
+        <div class="rule-item">
+          <div class="rule-item-meta">
+            <span class="rule-dim-name">${escapeHtml(rule.dimension)}</span>
+            ${badges.join("")}
+          </div>
+          <button type="button" class="btn-ghost" data-del-rule="${escapeHtml(rule.dimension)}" style="height:24px;padding:0 8px;font-size:11.5px;">&times;</button>
+        </div>
+      `;
+    })
+    .join("");
+
+  listEl.querySelectorAll("[data-del-rule]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const dim = btn.dataset.delRule;
+      try {
+        await api(`/api/roots/${currentRoot.id}/rules/${encodeURIComponent(dim)}`, {
+          method: "DELETE",
+        });
+        await refreshMeta();
+      } catch (err) {
+        $("settings-rule-msg").textContent = err.message;
+      }
+    });
+  });
+}
+
 function openSettingsModal() {
   state.editingRootId = null;
+  if ($("settings-rule-msg")) $("settings-rule-msg").textContent = "";
   syncSettingsControls();
   renderSettingsRoots();
+  renderSettingsRootOptions();
   $("modal-settings").classList.remove("hidden");
 }
 
 function closeSettingsModal() {
   state.editingRootId = null;
   $("modal-settings").classList.add("hidden");
+}
+
+// --- Library check & report modal ---
+
+function openCheckModal() {
+  renderCheckModal();
+  $("modal-check").classList.remove("hidden");
+}
+
+function closeCheckModal() {
+  $("modal-check").classList.add("hidden");
+}
+
+function renderCheckModal() {
+  const report = state.lastCheckReport;
+  const summaryEl = $("check-summary");
+  const listEl = $("check-issues-list");
+  if (!report) {
+    summaryEl.className = "check-summary";
+    summaryEl.textContent = "";
+    listEl.innerHTML = "";
+    return;
+  }
+
+  if (report.error_count > 0) {
+    summaryEl.className = "check-summary has-error";
+    summaryEl.textContent = t("checkFoundIssues", {
+      errors: report.error_count,
+      warnings: report.warning_count,
+      checked: report.checked_files,
+    }).split(" — ")[0];
+  } else if (report.warning_count > 0) {
+    summaryEl.className = "check-summary has-warning";
+    summaryEl.textContent = t("checkFoundIssues", {
+      errors: report.error_count,
+      warnings: report.warning_count,
+      checked: report.checked_files,
+    }).split(" — ")[0];
+  } else {
+    summaryEl.className = "check-summary";
+    summaryEl.textContent = t("checkPassed", { checked: report.checked_files });
+  }
+
+  if (!report.issues.length) {
+    listEl.innerHTML = `<div class="muted" style="padding:18px 8px;text-align:center;font-size:12.5px;">${escapeHtml(t("checkNoIssues"))}</div>`;
+    return;
+  }
+
+  const CAP = 200;
+  const shown = report.issues.slice(0, CAP);
+  const rowsHtml = shown
+    .map(
+      (issue, idx) => `
+      <div class="check-issue-row ${issue.file_id != null ? "clickable" : ""}" data-issue-idx="${idx}">
+        <span class="issue-sev ${escapeHtml(issue.severity)}">${escapeHtml(issue.severity)}</span>
+        <div class="issue-body">
+          <div class="issue-path">${escapeHtml(issue.rel_path)}</div>
+          <div class="issue-detail">${escapeHtml(issue.detail)}</div>
+        </div>
+      </div>
+    `
+    )
+    .join("");
+  const extra =
+    report.issues.length > CAP
+      ? `<div class="muted" style="padding:8px 4px;font-size:11.5px;text-align:center;">${escapeHtml(t("checkTruncatedNote", { shown: CAP, total: report.issues.length }))}</div>`
+      : "";
+  listEl.innerHTML = rowsHtml + extra;
+
+  listEl.querySelectorAll(".check-issue-row.clickable").forEach((row) => {
+    row.addEventListener("click", async () => {
+      const issue = shown[Number(row.dataset.issueIdx)];
+      if (!issue || issue.file_id == null) return;
+      closeCheckModal();
+      if (issue.root_id !== state.rootId) {
+        await switchRoot(issue.root_id);
+      }
+      state.query = "";
+      $("search-input").value = "";
+      state.tagsAll = [];
+      state.tagsExclude = [];
+      state.mode = issue.folder_id != null ? "folder" : "all";
+      state.folderId = issue.folder_id ?? null;
+      state.pendingSelection = { fileId: issue.file_id, folderId: null };
+      syncUrl();
+      await refreshContent();
+    });
+  });
+}
+
+async function runLibraryCheck({ openModal = true, verifyDisk = false } = {}) {
+  if (state.rootId == null) return;
+  setStatus(t("checkRunning"));
+  try {
+    const qs = new URLSearchParams({
+      root_id: String(state.rootId),
+      verify_disk: verifyDisk ? "1" : "0",
+    });
+    const report = await api(`/api/check?${qs.toString()}`);
+    state.lastCheckReport = report;
+    if (report.error_count > 0) {
+      setStatus(
+        t("checkFoundIssues", {
+          errors: report.error_count,
+          warnings: report.warning_count,
+          checked: report.checked_files,
+        }),
+        "error",
+        { onClick: openCheckModal }
+      );
+    } else if (report.warning_count > 0) {
+      setStatus(
+        t("checkFoundIssues", {
+          errors: report.error_count,
+          warnings: report.warning_count,
+          checked: report.checked_files,
+        }),
+        "warning",
+        { onClick: openCheckModal }
+      );
+    } else {
+      setStatus(t("checkPassed", { checked: report.checked_files }), "normal");
+    }
+    if (openModal) {
+      openCheckModal();
+    } else if (!$("modal-check").classList.contains("hidden")) {
+      renderCheckModal();
+    }
+  } catch (err) {
+    setStatus(err.message, "error");
+  }
 }
 
 // --- Navigation & filter actions ---
@@ -2132,6 +2361,79 @@ function initEvents() {
     if (e.target === $("modal-settings")) closeSettingsModal();
   });
 
+  $("chk-root-auto-aspect").addEventListener("change", async (e) => {
+    if (state.rootId == null) return;
+    const enabled = e.target.checked;
+    try {
+      await api(`/api/roots/${state.rootId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ auto_aspect: enabled }),
+      });
+      // Drop any active @aspect filter when turning off auto-aspect
+      if (!enabled) {
+        state.tagsAll = state.tagsAll.filter((tag) => !tag.startsWith("@aspect:"));
+        state.tagsExclude = state.tagsExclude.filter((tag) => !tag.startsWith("@aspect:"));
+        syncUrl({ replace: true });
+      }
+      await refreshAll();
+    } catch (err) {
+      setStatus(err.message, "error");
+    }
+  });
+
+  const submitAddRule = async () => {
+    if (state.rootId == null) return;
+    const dim = $("input-rule-dim").value.trim();
+    const msgEl = $("settings-rule-msg");
+    msgEl.textContent = "";
+    if (!dim) {
+      msgEl.textContent = t("ruleDimRequiredMsg");
+      $("input-rule-dim").focus();
+      return;
+    }
+    const required = $("chk-rule-required").checked;
+    const single = $("chk-rule-single").checked;
+    const rawAllow = $("input-rule-allow").value.trim();
+    const allowed_values = rawAllow
+      ? rawAllow.split(/[,，;；]+/).map((s) => s.trim()).filter(Boolean)
+      : [];
+    try {
+      await api(`/api/roots/${state.rootId}/rules`, {
+        method: "PUT",
+        body: JSON.stringify({ dimension: dim, required, single, allowed_values }),
+      });
+      $("input-rule-dim").value = "";
+      $("input-rule-allow").value = "";
+      await refreshMeta();
+    } catch (err) {
+      msgEl.textContent = err.message;
+    }
+  };
+  $("btn-add-rule").addEventListener("click", submitAddRule);
+  $("input-rule-dim").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") submitAddRule();
+  });
+  $("input-rule-allow").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") submitAddRule();
+  });
+
+  $("btn-check").addEventListener("click", () => {
+    runLibraryCheck({ openModal: true, verifyDisk: $("chk-check-disk").checked });
+  });
+  $("btn-rerun-check").addEventListener("click", () => {
+    runLibraryCheck({ openModal: true, verifyDisk: $("chk-check-disk").checked });
+  });
+  $("btn-close-check").addEventListener("click", closeCheckModal);
+  $("btn-done-check").addEventListener("click", closeCheckModal);
+  $("modal-check").addEventListener("click", (e) => {
+    if (e.target === $("modal-check")) closeCheckModal();
+  });
+  $("status-left").addEventListener("click", () => {
+    if (typeof state.statusClickHandler === "function") {
+      state.statusClickHandler();
+    }
+  });
+
   $("select-language").addEventListener("change", async (e) => {
     const lang = e.target.value;
     setLang(lang);
@@ -2184,6 +2486,7 @@ function initEvents() {
       closePlayerModal();
       closeScanModal();
       closeSettingsModal();
+      closeCheckModal();
     }
   });
 }

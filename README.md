@@ -8,7 +8,8 @@
 
 - **100% Read-Only on Source Files**: Never modifies a single byte of your original video/audio files (preserving MD5/SHA256 checksums) and never writes sidecar files into your media folders.
 - **Standalone File System**: Your original directory structure remains completely intact and directly browsable in your OS file manager without `mtag`.
-- **Per-Directory Isolated Libraries**: Each mounted root directory acts as an independent space with its own tag vocabulary, counts, folder tree, and search—so a video folder and a music folder never pollute each other's tags.
+- **Per-Directory Isolated Libraries**: Each mounted root directory acts as an independent space with its own tag vocabulary, dynamic faceted narrowing, optional built-in virtual aspect-ratio facet (`@aspect`), validation rules, folder tree, and search.
+- **Library Linting (`mtag check`)**: Define per-root tag rules (`required`, `single`, allowed values) and run `mtag check` (CLI or Web UI) to catch missing required tags, conflicts, invalid values, or library integrity warnings.
 - **Folder Tree + Multi-Dimensional Tags Together**: Browse series folders (e.g., `Westworld/S01E01..S01E10`) like a classic file explorer with series collapsing and inherited folder tags, while filtering across all directories by any unordered combination of attributes (`genre:scifi`, `actor:A`, `actor:B`, etc.).
 - **AI & Automation Friendly**: Complete CLI (all commands support `--json`) and local REST API, with tag provenance tracking (`manual` vs `ai`) so automated runs never overwrite manual edits.
 - **Multi-Language Web UI**: Supports English (default), Simplified Chinese (`简体中文`), and Traditional Chinese (`繁體中文`) in Settings.
@@ -54,6 +55,11 @@ mtag folder-tag "/path/to/videos/Westworld" --series true --add genre:scifi --ad
 # Apply hundreds of tag/series updates in a single transaction (see `mtag batch --help`)
 mtag --json batch --file updates.json
 
+# Enable built-in virtual aspect-ratio facet and configure tag rules for a root
+mtag root-config 1 --auto-aspect true
+mtag rules set 1 quality --required --single --allow normal,high
+mtag check --root 1
+
 # Show library summary
 mtag stats
 ```
@@ -62,6 +68,7 @@ mtag stats
 
 - `GET /api/settings`, `PUT /api/settings` — Read/update UI settings (e.g., `{"language": "en" | "zh-CN" | "zh-TW"}`)
 - `GET /api/stats`, `GET /api/roots`, `POST /api/roots/scan`, `PATCH /api/roots/{id}`, `DELETE /api/roots/{id}`
+- `GET /api/roots/{id}/rules`, `PUT /api/roots/{id}/rules`, `DELETE /api/roots/{id}/rules/{dimension}`, `GET /api/check`
 - `GET /api/folders`, `POST /api/folders/{id}/series`, `POST /api/folders/{id}/tags`
 - `GET /api/tags`, `GET /api/browse`, `GET /api/files/{id}`, `POST /api/files/{id}/tags`
 - `GET /api/thumbs/{id}`, `GET /api/stream/{id}` (HTTP Range streaming)

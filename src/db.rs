@@ -41,6 +41,53 @@ pub fn format_tag_full(dimension: &str, name: &str) -> String {
     format!("{}:{}", dimension, name)
 }
 
+pub const AUTO_ASPECT_DIM: &str = "@aspect";
+const ASPECT_ID_LANDSCAPE: i64 = -1;
+const ASPECT_ID_PORTRAIT: i64 = -2;
+const ASPECT_ID_SQUARE: i64 = -3;
+
+pub fn derive_aspect(width: Option<i64>, height: Option<i64>) -> Option<(i64, &'static str)> {
+    match (width, height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => {
+            if w > h {
+                Some((ASPECT_ID_LANDSCAPE, "landscape"))
+            } else if h > w {
+                Some((ASPECT_ID_PORTRAIT, "portrait"))
+            } else {
+                Some((ASPECT_ID_SQUARE, "square"))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn aspect_info_by_id(id: i64) -> Option<&'static str> {
+    match id {
+        ASPECT_ID_LANDSCAPE => Some("landscape"),
+        ASPECT_ID_PORTRAIT => Some("portrait"),
+        ASPECT_ID_SQUARE => Some("square"),
+        _ => None,
+    }
+}
+
+/// Normalize filter tag specs for built-in virtual aspect dimension (supports @aspect / aspect / 画幅 / 畫幅 aliases)
+fn normalize_filter_tag(raw: &str, auto_aspect_active: bool) -> Option<String> {
+    let (dim, name) = parse_tag_spec(raw).ok()?;
+    let dim_l = dim.to_ascii_lowercase();
+    let is_aspect_dim = dim_l == AUTO_ASPECT_DIM
+        || (auto_aspect_active && matches!(dim_l.as_str(), "aspect" | "画幅" | "畫幅"));
+    if is_aspect_dim {
+        let val = match name.to_ascii_lowercase().as_str() {
+            "landscape" | "horizontal" | "横屏" | "橫屏" | "横向" | "橫向" => "landscape",
+            "portrait" | "vertical" | "竖屏" | "豎屏" | "竖向" | "直向" => "portrait",
+            "square" | "方形" => "square",
+            _ => return Some(format_tag_full(&dim, &name)),
+        };
+        return Some(format_tag_full(AUTO_ASPECT_DIM, val));
+    }
+    Some(format_tag_full(&dim, &name))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RootEntry {
     pub id: i64,
@@ -48,6 +95,38 @@ pub struct RootEntry {
     pub name: String,
     pub created_at: i64,
     pub file_count: i64,
+    pub auto_aspect: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TagRule {
+    pub root_id: i64,
+    pub dimension: String,
+    pub required: bool,
+    pub single: bool,
+    #[serde(default)]
+    pub allowed_values: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CheckIssue {
+    pub severity: String, // "error" | "warning"
+    pub code: String,
+    pub root_id: i64,
+    pub root_name: String,
+    pub file_id: Option<i64>,
+    pub folder_id: Option<i64>,
+    pub rel_path: String,
+    pub dimension: Option<String>,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CheckReport {
+    pub checked_files: usize,
+    pub error_count: usize,
+    pub warning_count: usize,
+    pub issues: Vec<CheckIssue>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -329,6 +408,15 @@ impl Database {
                 value TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS root_tag_rules (
+                root_id INTEGER NOT NULL REFERENCES roots(id) ON DELETE CASCADE,
+                dimension TEXT NOT NULL,
+                required INTEGER NOT NULL DEFAULT 0,
+                single INTEGER NOT NULL DEFAULT 0,
+                allowed_values TEXT NOT NULL DEFAULT '[]',
+                PRIMARY KEY(root_id, dimension)
+            );
+
             CREATE INDEX IF NOT EXISTS idx_folders_parent ON folders(parent_id);
             CREATE INDEX IF NOT EXISTS idx_files_folder ON files(folder_id);
             CREATE INDEX IF NOT EXISTS idx_files_md5 ON files(md5);
@@ -347,6 +435,19 @@ impl Database {
                 [],
             )?;
             let _ = self.auto_detect_series_folders(None);
+        }
+        // Seamless migration for roots.auto_aspect
+        let has_auto_aspect: bool = self
+            .conn
+            .prepare("PRAGMA table_info(roots)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .filter_map(|r| r.ok())
+            .any(|col| col == "auto_aspect");
+        if !has_auto_aspect {
+            self.conn.execute(
+                "ALTER TABLE roots ADD COLUMN auto_aspect INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
         }
         Ok(())
     }
@@ -412,7 +513,7 @@ impl Database {
         if let Some(existing) = self
             .conn
             .query_row(
-                "SELECT id, path, name, created_at FROM roots WHERE path = ?1",
+                "SELECT id, path, name, created_at, auto_aspect FROM roots WHERE path = ?1",
                 params![abs_path],
                 |r| {
                     Ok(RootEntry {
@@ -421,6 +522,7 @@ impl Database {
                         name: r.get(2)?,
                         created_at: r.get(3)?,
                         file_count: 0,
+                        auto_aspect: r.get::<_, i64>(4)? != 0,
                     })
                 },
             )
@@ -449,6 +551,7 @@ impl Database {
             name: final_name.to_string(),
             created_at: ts,
             file_count: 0,
+            auto_aspect: false,
         })
     }
 
@@ -458,30 +561,48 @@ impl Database {
         Ok(())
     }
 
-    pub fn rename_root(&self, root_id: i64, new_name: &str) -> Result<RootEntry> {
-        let trimmed = new_name.trim();
-        if trimmed.is_empty() {
-            return Err(anyhow!("Directory display name cannot be empty"));
-        }
-        let changed = self.conn.execute(
-            "UPDATE roots SET name = ?1 WHERE id = ?2",
-            params![trimmed, root_id],
-        )?;
-        if changed == 0 {
+    pub fn update_root(
+        &self,
+        root_id: i64,
+        new_name: Option<&str>,
+        auto_aspect: Option<bool>,
+    ) -> Result<RootEntry> {
+        if self.get_root(root_id)?.is_none() {
             return Err(anyhow!("Root ID {} not found", root_id));
         }
-        self.conn.execute(
-            "UPDATE folders SET name = ?1 WHERE root_id = ?2 AND rel_path = ''",
-            params![trimmed, root_id],
-        )?;
+        if let Some(raw_name) = new_name {
+            let trimmed = raw_name.trim();
+            if trimmed.is_empty() {
+                return Err(anyhow!("Directory display name cannot be empty"));
+            }
+            self.conn.execute(
+                "UPDATE roots SET name = ?1 WHERE id = ?2",
+                params![trimmed, root_id],
+            )?;
+            self.conn.execute(
+                "UPDATE folders SET name = ?1 WHERE root_id = ?2 AND rel_path = ''",
+                params![trimmed, root_id],
+            )?;
+        }
+        if let Some(enabled) = auto_aspect {
+            self.conn.execute(
+                "UPDATE roots SET auto_aspect = ?1 WHERE id = ?2",
+                params![if enabled { 1 } else { 0 }, root_id],
+            )?;
+        }
         self.get_root(root_id)?
             .ok_or_else(|| anyhow!("Root ID {} not found", root_id))
+    }
+
+    pub fn rename_root(&self, root_id: i64, new_name: &str) -> Result<RootEntry> {
+        self.update_root(root_id, Some(new_name), None)
     }
 
     pub fn list_roots(&self) -> Result<Vec<RootEntry>> {
         let mut stmt = self.conn.prepare(
             "SELECT r.id, r.path, r.name, r.created_at,
-                    (SELECT COUNT(*) FROM files f WHERE f.root_id = r.id AND f.missing = 0)
+                    (SELECT COUNT(*) FROM files f WHERE f.root_id = r.id AND f.missing = 0),
+                    r.auto_aspect
              FROM roots r ORDER BY r.id ASC",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -491,6 +612,7 @@ impl Database {
                 name: r.get(2)?,
                 created_at: r.get(3)?,
                 file_count: r.get(4)?,
+                auto_aspect: r.get::<_, i64>(5)? != 0,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -501,7 +623,8 @@ impl Database {
             .conn
             .query_row(
                 "SELECT r.id, r.path, r.name, r.created_at,
-                        (SELECT COUNT(*) FROM files f WHERE f.root_id = r.id AND f.missing = 0)
+                        (SELECT COUNT(*) FROM files f WHERE f.root_id = r.id AND f.missing = 0),
+                        r.auto_aspect
                  FROM roots r WHERE r.id = ?1",
                 params![root_id],
                 |r| {
@@ -511,11 +634,112 @@ impl Database {
                         name: r.get(2)?,
                         created_at: r.get(3)?,
                         file_count: r.get(4)?,
+                        auto_aspect: r.get::<_, i64>(5)? != 0,
                     })
                 },
             )
             .optional()?;
         Ok(row)
+    }
+
+    pub fn list_root_rules(&self, root_id: Option<i64>) -> Result<Vec<TagRule>> {
+        let mut out = Vec::new();
+        let sql = if root_id.is_some() {
+            "SELECT root_id, dimension, required, single, allowed_values
+             FROM root_tag_rules WHERE root_id = ?1 ORDER BY dimension ASC"
+        } else {
+            "SELECT root_id, dimension, required, single, allowed_values
+             FROM root_tag_rules ORDER BY root_id ASC, dimension ASC"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<TagRule> {
+            let allowed_json: String = r.get(4)?;
+            let allowed_values: Vec<String> =
+                serde_json::from_str(&allowed_json).unwrap_or_default();
+            Ok(TagRule {
+                root_id: r.get(0)?,
+                dimension: r.get(1)?,
+                required: r.get::<_, i64>(2)? != 0,
+                single: r.get::<_, i64>(3)? != 0,
+                allowed_values,
+            })
+        };
+        if let Some(rid) = root_id {
+            for r in stmt.query_map(params![rid], map_row)? {
+                out.push(r?);
+            }
+        } else {
+            for r in stmt.query_map([], map_row)? {
+                out.push(r?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_root_rule(
+        &self,
+        root_id: i64,
+        dimension: &str,
+        required: bool,
+        single: bool,
+        allowed_values: &[String],
+    ) -> Result<TagRule> {
+        if self.get_root(root_id)?.is_none() {
+            return Err(anyhow!("Root ID {} not found", root_id));
+        }
+        let dim = dimension.trim();
+        if dim.is_empty() {
+            return Err(anyhow!("Rule dimension cannot be empty"));
+        }
+        if dim.starts_with('@') {
+            return Err(anyhow!(
+                "Cannot define manual validation rule for built-in dimension '{}'",
+                dim
+            ));
+        }
+        let mut cleaned: Vec<String> = Vec::new();
+        for v in allowed_values {
+            let t = v.trim();
+            if !t.is_empty() && !cleaned.iter().any(|x| x == t) {
+                cleaned.push(t.to_string());
+            }
+        }
+        if !required && !single && cleaned.is_empty() {
+            return Err(anyhow!(
+                "Rule must enable at least one constraint (required, single, or allowed values)"
+            ));
+        }
+        let allowed_json = serde_json::to_string(&cleaned)?;
+        self.conn.execute(
+            "INSERT INTO root_tag_rules (root_id, dimension, required, single, allowed_values)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(root_id, dimension) DO UPDATE SET
+               required = excluded.required,
+               single = excluded.single,
+               allowed_values = excluded.allowed_values",
+            params![
+                root_id,
+                dim,
+                if required { 1 } else { 0 },
+                if single { 1 } else { 0 },
+                allowed_json
+            ],
+        )?;
+        Ok(TagRule {
+            root_id,
+            dimension: dim.to_string(),
+            required,
+            single,
+            allowed_values: cleaned,
+        })
+    }
+
+    pub fn delete_root_rule(&self, root_id: i64, dimension: &str) -> Result<bool> {
+        let n = self.conn.execute(
+            "DELETE FROM root_tag_rules WHERE root_id = ?1 AND dimension = ?2",
+            params![root_id, dimension.trim()],
+        )?;
+        Ok(n > 0)
     }
 
     /// Resolve a CLI `--root` specifier by numeric ID, exact path, or root name
@@ -1217,15 +1441,28 @@ impl Database {
         Ok(row.map(|(root, rel)| join_root_rel(&root, &rel)))
     }
 
-    /// 加载内存辅助索引：文件夹元数据 + 祖先链 + 标签映射
+    /// Load in-memory query indices: roots, folders, ancestor chains, and tag mappings
     fn load_context(&self) -> Result<QueryContext> {
         let mut root_paths: HashMap<i64, String> = HashMap::new();
+        let mut root_names: HashMap<i64, String> = HashMap::new();
+        let mut root_auto_aspect: HashMap<i64, bool> = HashMap::new();
         {
-            let mut stmt = self.conn.prepare("SELECT id, path FROM roots")?;
-            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, path, name, auto_aspect FROM roots")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)? != 0,
+                ))
+            })?;
             for row in rows {
-                let (id, p) = row?;
+                let (id, p, name, auto_aspect) = row?;
                 root_paths.insert(id, p);
+                root_names.insert(id, name);
+                root_auto_aspect.insert(id, auto_aspect);
             }
         }
 
@@ -1321,6 +1558,8 @@ impl Database {
 
         Ok(QueryContext {
             root_paths,
+            root_names,
+            root_auto_aspect,
             folders_map,
             tags_map,
             folder_own_tags,
@@ -1406,14 +1645,20 @@ impl Database {
         let mut used_in_root: HashSet<i64> = HashSet::new();
 
         {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT id, root_id, folder_id FROM files WHERE missing = 0")?;
+            let mut stmt = self.conn.prepare(
+                "SELECT id, root_id, folder_id, width, height FROM files WHERE missing = 0",
+            )?;
             let rows = stmt.query_map([], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                ))
             })?;
             for row in rows {
-                let (file_id, f_root_id, folder_id) = row?;
+                let (file_id, f_root_id, folder_id, width, height) = row?;
                 if let Some(rid) = root_id {
                     if f_root_id != rid {
                         continue;
@@ -1423,6 +1668,12 @@ impl Database {
                 for tid in eff {
                     *counts.entry(tid).or_default() += 1;
                     used_in_root.insert(tid);
+                }
+                if ctx.root_auto_aspect.get(&f_root_id).copied().unwrap_or(false) {
+                    if let Some((aid, _)) = derive_aspect(width, height) {
+                        *counts.entry(aid).or_default() += 1;
+                        used_in_root.insert(aid);
+                    }
                 }
             }
         }
@@ -1450,6 +1701,23 @@ impl Database {
                 file_count: *counts.get(&id).unwrap_or(&0),
             })
             .collect();
+
+        for aid in [ASPECT_ID_LANDSCAPE, ASPECT_ID_PORTRAIT, ASPECT_ID_SQUARE] {
+            if let Some(&cnt) = counts.get(&aid) {
+                if cnt > 0 {
+                    if let Some(name) = aspect_info_by_id(aid) {
+                        out.push(TagSummary {
+                            id: aid,
+                            dimension: AUTO_ASPECT_DIM.to_string(),
+                            name: name.to_string(),
+                            full: format_tag_full(AUTO_ASPECT_DIM, name),
+                            file_count: cnt,
+                        });
+                    }
+                }
+            }
+        }
+
         out.sort_by(|a, b| {
             a.dimension
                 .cmp(&b.dimension)
@@ -1471,16 +1739,21 @@ impl Database {
                 .collect()
         });
 
-        // Parse tag filters into normalized "dimension:name"
+        let auto_aspect_active = match filter.root_id {
+            Some(rid) => ctx.root_auto_aspect.get(&rid).copied().unwrap_or(false),
+            None => ctx.root_auto_aspect.values().any(|&v| v),
+        };
+
+        // Parse tag filters into normalized "dimension:name" (supports @aspect aliases)
         let required_tags: Vec<String> = filter
             .tags_all
             .iter()
-            .filter_map(|t| parse_tag_spec(t).ok().map(|(d, n)| format_tag_full(&d, &n)))
+            .filter_map(|t| normalize_filter_tag(t, auto_aspect_active))
             .collect();
         let excluded_tags: HashSet<String> = filter
             .tags_exclude
             .iter()
-            .filter_map(|t| parse_tag_spec(t).ok().map(|(d, n)| format_tag_full(&d, &n)))
+            .filter_map(|t| normalize_filter_tag(t, auto_aspect_active))
             .collect();
         let query_lower = filter
             .query
@@ -1533,11 +1806,29 @@ impl Database {
             }
 
             let badges = ctx.build_file_badges(f.id, f.folder_id);
+            // Built-in auto-aspect never counts as a manual/AI tag for `untagged_only`
             if filter.untagged_only && !badges.is_empty() {
                 continue;
             }
 
-            let badge_full_set: HashSet<&str> = badges.iter().map(|b| b.full.as_str()).collect();
+            let virtual_aspect = if ctx
+                .root_auto_aspect
+                .get(&f.root_id)
+                .copied()
+                .unwrap_or(false)
+            {
+                derive_aspect(f.width, f.height)
+            } else {
+                None
+            };
+            let virtual_aspect_full =
+                virtual_aspect.map(|(_, aname)| format_tag_full(AUTO_ASPECT_DIM, aname));
+
+            let mut badge_full_set: HashSet<&str> =
+                badges.iter().map(|b| b.full.as_str()).collect();
+            if let Some(ref vfull) = virtual_aspect_full {
+                badge_full_set.insert(vfull.as_str());
+            }
             if !required_tags
                 .iter()
                 .all(|req| badge_full_set.contains(req.as_str()))
@@ -1555,7 +1846,11 @@ impl Database {
             if let Some(ref q) = query_lower {
                 let in_name = f.filename.to_lowercase().contains(q);
                 let in_path = f.rel_path.to_lowercase().contains(q);
-                let in_tag = badges.iter().any(|b| b.full.to_lowercase().contains(q));
+                let in_tag = badges.iter().any(|b| b.full.to_lowercase().contains(q))
+                    || virtual_aspect_full
+                        .as_deref()
+                        .map(|v| v.to_lowercase().contains(q))
+                        .unwrap_or(false);
                 if !in_name && !in_path && !in_tag {
                     continue;
                 }
@@ -1564,6 +1859,9 @@ impl Database {
             // Aggregate dynamic facet counts across all matching files in the active folder subtree
             for b in &badges {
                 *facet_counts.entry(b.id).or_default() += 1;
+            }
+            if let Some((aid, _)) = virtual_aspect {
+                *facet_counts.entry(aid).or_default() += 1;
             }
 
             // When browsing a folder without recursion, only return direct child files in the main list
@@ -1872,6 +2170,23 @@ impl Database {
                 }
             })
             .collect();
+
+        for aid in [ASPECT_ID_LANDSCAPE, ASPECT_ID_PORTRAIT, ASPECT_ID_SQUARE] {
+            if let Some(name) = aspect_info_by_id(aid) {
+                let count = *facet_counts.get(&aid).unwrap_or(&0);
+                let full = format_tag_full(AUTO_ASPECT_DIM, name);
+                if count > 0 || active_filter_tags.contains(full.as_str()) {
+                    facets.push(TagSummary {
+                        id: aid,
+                        dimension: AUTO_ASPECT_DIM.to_string(),
+                        name: name.to_string(),
+                        full,
+                        file_count: count,
+                    });
+                }
+            }
+        }
+
         facets.sort_by(|a, b| {
             a.dimension
                 .cmp(&b.dimension)
@@ -2028,6 +2343,257 @@ impl Database {
             untagged_count,
         })
     }
+
+    /// Run lint & integrity checks against configured tag rules and library health
+    pub fn check_library(&self, root_id: Option<i64>, verify_disk: bool) -> Result<CheckReport> {
+        let ctx = self.load_context()?;
+        let rules = self.list_root_rules(root_id)?;
+        let mut rules_by_root: HashMap<i64, Vec<TagRule>> = HashMap::new();
+        for rule in rules {
+            rules_by_root.entry(rule.root_id).or_default().push(rule);
+        }
+
+        let mut issues: Vec<CheckIssue> = Vec::new();
+        let mut checked_files = 0usize;
+
+        // 1. Report files already marked missing in DB
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, root_id, folder_id, rel_path FROM files WHERE missing = 1",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })?;
+            for row in rows {
+                let (fid, rid, did, rel_path) = row?;
+                if let Some(target) = root_id {
+                    if rid != target {
+                        continue;
+                    }
+                }
+                let root_name = ctx.root_names.get(&rid).cloned().unwrap_or_default();
+                issues.push(CheckIssue {
+                    severity: "warning".to_string(),
+                    code: "missing_file".to_string(),
+                    root_id: rid,
+                    root_name,
+                    file_id: Some(fid),
+                    folder_id: Some(did),
+                    rel_path,
+                    dimension: None,
+                    detail: "File was marked missing during the last scan".to_string(),
+                });
+            }
+        }
+
+        // 2. Inspect all active files
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, root_id, folder_id, rel_path, media_type, width, height, duration_sec
+                 FROM files WHERE missing = 0",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, Option<i64>>(5)?,
+                    r.get::<_, Option<i64>>(6)?,
+                    r.get::<_, Option<f64>>(7)?,
+                ))
+            })?;
+
+            for row in rows {
+                let (fid, rid, did, rel_path, media_type, width, height, duration_sec) = row?;
+                if let Some(target) = root_id {
+                    if rid != target {
+                        continue;
+                    }
+                }
+                checked_files += 1;
+                let root_name = ctx.root_names.get(&rid).cloned().unwrap_or_default();
+
+                // Disk existence verification (optional)
+                if verify_disk {
+                    if let Some(root_path) = ctx.root_paths.get(&rid) {
+                        if !join_root_rel(root_path, &rel_path).is_file() {
+                            issues.push(CheckIssue {
+                                severity: "warning".to_string(),
+                                code: "missing_file".to_string(),
+                                root_id: rid,
+                                root_name: root_name.clone(),
+                                file_id: Some(fid),
+                                folder_id: Some(did),
+                                rel_path: rel_path.clone(),
+                                dimension: None,
+                                detail: "Source file no longer exists on disk".to_string(),
+                            });
+                        }
+                    }
+                }
+
+                // Unprobed / possibly corrupted video metadata
+                if media_type == "video"
+                    && (width.unwrap_or(0) <= 0
+                        || height.unwrap_or(0) <= 0
+                        || duration_sec.unwrap_or(0.0) <= 0.0)
+                {
+                    issues.push(CheckIssue {
+                        severity: "warning".to_string(),
+                        code: "unprobed_media".to_string(),
+                        root_id: rid,
+                        root_name: root_name.clone(),
+                        file_id: Some(fid),
+                        folder_id: Some(did),
+                        rel_path: rel_path.clone(),
+                        dimension: None,
+                        detail: "Video is missing probed resolution or duration metadata"
+                            .to_string(),
+                    });
+                }
+
+                let badges = ctx.build_file_badges(fid, did);
+
+                // Tag rules check for this root
+                if let Some(root_rules) = rules_by_root.get(&rid) {
+                    let mut by_dim: HashMap<&str, Vec<&str>> = HashMap::new();
+                    for b in &badges {
+                        by_dim
+                            .entry(b.dimension.as_str())
+                            .or_default()
+                            .push(b.name.as_str());
+                    }
+
+                    for rule in root_rules {
+                        let vals = by_dim.get(rule.dimension.as_str());
+                        let count = vals.map(|v| v.len()).unwrap_or(0);
+
+                        if rule.required && count == 0 {
+                            issues.push(CheckIssue {
+                                severity: "error".to_string(),
+                                code: "missing_required_dimension".to_string(),
+                                root_id: rid,
+                                root_name: root_name.clone(),
+                                file_id: Some(fid),
+                                folder_id: Some(did),
+                                rel_path: rel_path.clone(),
+                                dimension: Some(rule.dimension.clone()),
+                                detail: format!(
+                                    "Missing required dimension '{}'",
+                                    rule.dimension
+                                ),
+                            });
+                        }
+
+                        if rule.single && count > 1 {
+                            let joined = vals.map(|v| v.join(", ")).unwrap_or_default();
+                            issues.push(CheckIssue {
+                                severity: "error".to_string(),
+                                code: "duplicate_single_dimension".to_string(),
+                                root_id: rid,
+                                root_name: root_name.clone(),
+                                file_id: Some(fid),
+                                folder_id: Some(did),
+                                rel_path: rel_path.clone(),
+                                dimension: Some(rule.dimension.clone()),
+                                detail: format!(
+                                    "Dimension '{}' allows only 1 value, found: {}",
+                                    rule.dimension, joined
+                                ),
+                            });
+                        }
+
+                        if !rule.allowed_values.is_empty() {
+                            if let Some(vs) = vals {
+                                for &v in vs {
+                                    if !rule.allowed_values.iter().any(|a| a == v) {
+                                        issues.push(CheckIssue {
+                                            severity: "error".to_string(),
+                                            code: "invalid_tag_value".to_string(),
+                                            root_id: rid,
+                                            root_name: root_name.clone(),
+                                            file_id: Some(fid),
+                                            folder_id: Some(did),
+                                            rel_path: rel_path.clone(),
+                                            dimension: Some(rule.dimension.clone()),
+                                            detail: format!(
+                                                "Invalid value '{}' for '{}' (allowed: {})",
+                                                v,
+                                                rule.dimension,
+                                                rule.allowed_values.join(", ")
+                                            ),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Redundant file-level tags already inherited from an ancestor folder
+                if let Some(own_tags) = ctx.file_own_tags.get(&fid) {
+                    if !own_tags.is_empty() {
+                        let mut inherited_ids: HashSet<i64> = HashSet::new();
+                        if let Some(chain) = ctx.ancestors.get(&did) {
+                            for &anc in chain {
+                                if let Some(ftags) = ctx.folder_own_tags.get(&anc) {
+                                    for &(tid, _) in ftags {
+                                        inherited_ids.insert(tid);
+                                    }
+                                }
+                            }
+                        }
+                        for &(tid, _) in own_tags {
+                            if inherited_ids.contains(&tid) {
+                                if let Some((dim, name)) = ctx.tags_map.get(&tid) {
+                                    issues.push(CheckIssue {
+                                        severity: "warning".to_string(),
+                                        code: "redundant_file_tag".to_string(),
+                                        root_id: rid,
+                                        root_name: root_name.clone(),
+                                        file_id: Some(fid),
+                                        folder_id: Some(did),
+                                        rel_path: rel_path.clone(),
+                                        dimension: Some(dim.clone()),
+                                        detail: format!(
+                                            "Tag '{}:{}' is already inherited from a parent folder",
+                                            dim, name
+                                        ),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        issues.sort_by(|a, b| {
+            let sev_ord = |s: &str| if s == "error" { 0 } else { 1 };
+            sev_ord(&a.severity)
+                .cmp(&sev_ord(&b.severity))
+                .then_with(|| a.root_id.cmp(&b.root_id))
+                .then_with(|| a.rel_path.cmp(&b.rel_path))
+                .then_with(|| a.code.cmp(&b.code))
+        });
+
+        let error_count = issues.iter().filter(|i| i.severity == "error").count();
+        let warning_count = issues.iter().filter(|i| i.severity == "warning").count();
+
+        Ok(CheckReport {
+            checked_files,
+            error_count,
+            warning_count,
+            issues,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -2068,6 +2634,8 @@ struct FileRaw {
 
 struct QueryContext {
     root_paths: HashMap<i64, String>,
+    root_names: HashMap<i64, String>,
+    root_auto_aspect: HashMap<i64, bool>,
     folders_map: HashMap<i64, FolderRaw>,
     tags_map: HashMap<i64, (String, String)>,
     folder_own_tags: HashMap<i64, Vec<(i64, String)>>,

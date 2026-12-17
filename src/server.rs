@@ -66,7 +66,16 @@ pub async fn run_server(
         .route("/api/roots/scan", post(api_scan_root))
         .route("/api/scan/status", get(api_scan_status))
         .route("/api/scan/cancel", post(api_scan_cancel))
-        .route("/api/roots/{id}", delete(api_delete_root).patch(api_rename_root))
+        .route("/api/roots/{id}", delete(api_delete_root).patch(api_update_root))
+        .route(
+            "/api/roots/{id}/rules",
+            get(api_list_root_rules).put(api_upsert_root_rule),
+        )
+        .route(
+            "/api/roots/{id}/rules/{dimension}",
+            delete(api_delete_root_rule),
+        )
+        .route("/api/check", get(api_check_library))
         // Folders & series & folder tags
         .route("/api/folders", get(api_list_folders))
         .route("/api/folders/{id}/series", post(api_set_folder_series))
@@ -489,19 +498,97 @@ async fn api_scan_root(State(state): State<AppState>, Json(req): Json<ScanReques
 }
 
 #[derive(Deserialize)]
-struct RenameRootRequest {
-    name: String,
+struct UpdateRootRequest {
+    name: Option<String>,
+    auto_aspect: Option<bool>,
 }
 
-async fn api_rename_root(
+async fn api_update_root(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<i64>,
-    Json(req): Json<RenameRootRequest>,
+    Json(req): Json<UpdateRootRequest>,
 ) -> Response {
     let db = state.db.lock().unwrap();
-    match db.rename_root(id, &req.name) {
+    match db.update_root(id, req.name.as_deref(), req.auto_aspect) {
         Ok(updated) => Json(updated).into_response(),
         Err(e) => err_response(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct UpsertRuleRequest {
+    dimension: String,
+    #[serde(default)]
+    required: bool,
+    #[serde(default)]
+    single: bool,
+    #[serde(default)]
+    allowed_values: Vec<String>,
+}
+
+async fn api_list_root_rules(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+) -> Response {
+    let db = state.db.lock().unwrap();
+    match db.list_root_rules(Some(id)) {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn api_upsert_root_rule(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+    Json(req): Json<UpsertRuleRequest>,
+) -> Response {
+    let db = state.db.lock().unwrap();
+    match db.upsert_root_rule(id, &req.dimension, req.required, req.single, &req.allowed_values) {
+        Ok(rule) => Json(rule).into_response(),
+        Err(e) => err_response(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn api_delete_root_rule(
+    State(state): State<AppState>,
+    AxumPath((id, dimension)): AxumPath<(i64, String)>,
+) -> Response {
+    let db = state.db.lock().unwrap();
+    match db.delete_root_rule(id, &dimension) {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn api_check_library(
+    State(state): State<AppState>,
+    RawQuery(raw_q): RawQuery,
+) -> Response {
+    let mut root_id: Option<i64> = None;
+    let mut verify_disk = false;
+    if let Some(q) = raw_q {
+        for pair in q.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                let key = percent_decode(k);
+                let val = percent_decode(v);
+                match key.as_str() {
+                    "root_id" => root_id = val.trim().parse().ok(),
+                    "verify_disk" => verify_disk = val == "1" || val.eq_ignore_ascii_case("true"),
+                    _ => {}
+                }
+            }
+        }
+    }
+    let db_arc = state.db.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let db = db_arc.lock().unwrap();
+        db.check_library(root_id, verify_disk)
+    })
+    .await;
+    match result {
+        Ok(Ok(report)) => Json(report).into_response(),
+        Ok(Err(e)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
 
