@@ -31,6 +31,11 @@ const state = {
   scanRefreshTick: 0,
   lastScanRunning: false,
   browseReqId: 0,
+
+  navSeq: 0,
+  navKey: "nav_0",
+  scrollMemory: new Map(),
+  pendingScrollTop: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -132,9 +137,17 @@ function syncUrl({ replace = false } = {}) {
   const current = window.location.pathname + window.location.search;
   if (current === target) return;
   if (replace) {
-    history.replaceState(null, "", target);
+    history.replaceState({ navKey: state.navKey }, "", target);
   } else {
-    history.pushState(null, "", target);
+    // Save current scroll position before navigating away
+    const contentEl = $("content-area");
+    if (contentEl) {
+      state.scrollMemory.set(state.navKey, contentEl.scrollTop);
+    }
+    const nextKey = `nav_${++state.navSeq}`;
+    state.navKey = nextKey;
+    state.pendingScrollTop = 0;
+    history.pushState({ navKey: nextKey }, "", target);
   }
 }
 
@@ -269,6 +282,9 @@ async function refreshContent() {
   }
 
   // Commit all layout & content updates atomically in one frame to eliminate double-jump flicker
+  const preserveTop = state.pendingScrollTop !== null ? state.pendingScrollTop : contentEl.scrollTop;
+  state.pendingScrollTop = null;
+
   renderQuickViews();
   syncFolderTreeActive();
   syncTagFacetClasses();
@@ -276,6 +292,12 @@ async function refreshContent() {
   renderActiveFiltersBar();
   renderContentArea();
   renderInspector();
+
+  contentEl.scrollTop = preserveTop;
+  requestAnimationFrame(() => {
+    contentEl.scrollTop = preserveTop;
+    state.scrollMemory.set(state.navKey, contentEl.scrollTop);
+  });
 
   const totalCount =
     state.browseData.subfolders.length +
@@ -1501,7 +1523,18 @@ function initEvents() {
     renderContentArea();
   });
 
-  window.addEventListener("popstate", () => {
+  $("content-area").addEventListener(
+    "scroll",
+    () => {
+      state.scrollMemory.set(state.navKey, $("content-area").scrollTop);
+    },
+    { passive: true }
+  );
+
+  window.addEventListener("popstate", (e) => {
+    const targetKey = e.state && e.state.navKey ? e.state.navKey : "nav_0";
+    state.navKey = targetKey;
+    state.pendingScrollTop = state.scrollMemory.get(targetKey) ?? 0;
     applyStateFromUrl();
     syncFolderTreeActive();
     syncTagFacetClasses();
@@ -1587,6 +1620,7 @@ applyStaticI18n();
 syncLanguageSelect();
 loadViewPrefs();
 applyStateFromUrl();
+history.replaceState({ navKey: state.navKey }, "", window.location.pathname + window.location.search);
 initPaneResizers();
 initEvents();
 loadSettings()
