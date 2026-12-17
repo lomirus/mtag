@@ -255,54 +255,140 @@ pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-/// Extract episode number from common naming patterns (S01E05, 1-11, EP05, 第1集, 01.mp4, etc.)
+/// Extract episode number from common naming patterns
+/// (S01E05, 1-11, 1~10, EP05, 第1集, 01.mp4, "Title 1.mp4", etc.)
 pub fn extract_episode_num(filename: &str) -> Option<f64> {
+    extract_episode_num_in_folder(filename, None)
+}
+
+/// Extract episode number with optional parent folder name context (helps "FolderName1.0-sub.mp4")
+pub fn extract_episode_num_in_folder(filename: &str, folder_name: Option<&str>) -> Option<f64> {
     static RE_SEASON_EP: OnceLock<Regex> = OnceLock::new();
+    static RE_RANGE_ONLY: OnceLock<Regex> = OnceLock::new();
+    static RE_RANGE_ZH: OnceLock<Regex> = OnceLock::new();
     static RE_PAIR: OnceLock<Regex> = OnceLock::new();
     static RE_EP: OnceLock<Regex> = OnceLock::new();
     static RE_ZH: OnceLock<Regex> = OnceLock::new();
     static RE_LEADING_NUM: OnceLock<Regex> = OnceLock::new();
+    static RE_TRAILING_NUM: OnceLock<Regex> = OnceLock::new();
 
     let stem = Path::new(filename)
         .file_stem()
         .map(|s| s.to_string_lossy())
         .unwrap_or_default();
+    let stem_trimmed = stem.trim();
 
+    // 1. S01E05
     let re_se =
         RE_SEASON_EP.get_or_init(|| Regex::new(r"(?i)S(\d{1,2})\s*E(\d{1,4}(?:\.\d+)?)").unwrap());
-    if let Some(cap) = re_se.captures(&stem) {
+    if let Some(cap) = re_se.captures(stem_trimmed) {
         let s: f64 = cap.get(1)?.as_str().parse().ok()?;
         let e: f64 = cap.get(2)?.as_str().parse().ok()?;
         return Some(s * 10000.0 + e);
     }
 
-    // e.g. "1-1.mp4", "1-11.mp4", "2_05.mp4"
+    // 2. Pure range like "1~5", "1~10", "6~10", "4~5"
+    let re_range =
+        RE_RANGE_ONLY.get_or_init(|| Regex::new(r"^(\d{1,4})\s*[~～]\s*(\d{1,4})$").unwrap());
+    if let Some(cap) = re_range.captures(stem_trimmed) {
+        return cap.get(1)?.as_str().parse().ok();
+    }
+
+    // 3. Chinese episode range like "《标题》1-10集" or "1~10集"
+    let re_range_zh = RE_RANGE_ZH
+        .get_or_init(|| Regex::new(r"(\d{1,4})\s*[-~～]\s*(\d{1,4})\s*[集话期話]").unwrap());
+    if let Some(cap) = re_range_zh.captures(stem_trimmed) {
+        return cap.get(1)?.as_str().parse().ok();
+    }
+
+    // 4. Season-episode pair like "1-1", "1-11", "2_05"
     let re_pair = RE_PAIR
-        .get_or_init(|| Regex::new(r"^\s*(\d{1,3})\s*[-_]\s*(\d{1,4})(?:$|[\s._\-])").unwrap());
-    if let Some(cap) = re_pair.captures(&stem) {
+        .get_or_init(|| Regex::new(r"^(\d{1,3})\s*[-_]\s*(\d{1,4})(?:$|[\s._\-])").unwrap());
+    if let Some(cap) = re_pair.captures(stem_trimmed) {
         let s: f64 = cap.get(1)?.as_str().parse().ok()?;
         let e: f64 = cap.get(2)?.as_str().parse().ok()?;
         return Some(s * 10000.0 + e);
     }
 
+    // 5. EP05 / E05
     let re_ep = RE_EP.get_or_init(|| {
         Regex::new(r"(?i)(?:^|[\s._\-\[\(])(?:EP|E)(\d{1,4}(?:\.\d+)?)(?:$|[\s._\-\]\)])").unwrap()
     });
-    if let Some(cap) = re_ep.captures(&stem) {
+    if let Some(cap) = re_ep.captures(stem_trimmed) {
         return cap.get(1)?.as_str().parse().ok();
     }
 
+    // 6. Chinese "第1集" / "第05话"
     let re_zh =
         RE_ZH.get_or_init(|| Regex::new(r"第\s*(\d{1,4}(?:\.\d+)?)\s*[集话期話]").unwrap());
-    if let Some(cap) = re_zh.captures(&stem) {
+    if let Some(cap) = re_zh.captures(stem_trimmed) {
         return cap.get(1)?.as_str().parse().ok();
     }
 
+    // 7. Leading episode number like "0.mov", "1.mp4", "01_title.mp4" (excludes long IDs >4 digits)
     let re_lead =
-        RE_LEADING_NUM.get_or_init(|| Regex::new(r"^\s*(\d{1,4})(?:$|[\s._\-])").unwrap());
-    if let Some(cap) = re_lead.captures(&stem) {
+        RE_LEADING_NUM.get_or_init(|| Regex::new(r"^(\d{1,4})(?:$|[\s._\-])").unwrap());
+    if let Some(cap) = re_lead.captures(stem_trimmed) {
         return cap.get(1)?.as_str().parse().ok();
+    }
+
+    // 8. Folder name prefix immediately followed by episode number, e.g. "ShowTitle1.5-extra"
+    if let Some(fname) = folder_name.map(str::trim).filter(|s| s.chars().count() >= 2) {
+        if let Some(rest) = stem_trimmed.strip_prefix(fname) {
+            let rest = rest.trim_start_matches([' ', '_', '-', '.']);
+            let mut num_str = String::new();
+            let mut seen_dot = false;
+            for ch in rest.chars() {
+                if ch.is_ascii_digit() {
+                    num_str.push(ch);
+                } else if ch == '.' && !seen_dot && !num_str.is_empty() {
+                    seen_dot = true;
+                    num_str.push(ch);
+                } else {
+                    break;
+                }
+            }
+            let num_str = num_str.trim_end_matches('.');
+            if !num_str.is_empty() && num_str.len() <= 6 {
+                if let Ok(val) = num_str.parse::<f64>() {
+                    return Some(val);
+                }
+            }
+        }
+    }
+
+    // 9. Trailing episode number like "剧名1.mp4", "剧名 2.mp4" (must have non-digit prefix, 1-3 digits, not a year)
+    let re_trail =
+        RE_TRAILING_NUM.get_or_init(|| Regex::new(r"[^\d](\d{1,3}(?:\.\d)?)$").unwrap());
+    if let Some(cap) = re_trail.captures(stem_trimmed) {
+        if let Ok(val) = cap.get(1)?.as_str().parse::<f64>() {
+            return Some(val);
+        }
     }
 
     None
+}
+
+/// True when a filename is purely an episode/range token (e.g. "1.mp4", "10.mp4", "1-4.mp4", "1~10.mp4", "《剧名》1-10集.mp4"),
+/// meaning the parent folder carries the title even if only 1 file exists inside.
+pub fn is_pure_episode_or_range_filename(filename: &str) -> bool {
+    static RE_PURE: OnceLock<Regex> = OnceLock::new();
+    static RE_RANGE_ZH: OnceLock<Regex> = OnceLock::new();
+
+    let stem = Path::new(filename)
+        .file_stem()
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default();
+    let s = stem.trim();
+
+    let re_pure = RE_PURE.get_or_init(|| {
+        Regex::new(r"(?i)^(?:S\d{1,2}\s*E\d{1,4}|(?:EP|E)?\d{1,4}(?:\s*[-~～_]\s*\d{1,4})?|第\s*\d{1,4}(?:\s*[-~～]\s*\d{1,4})?\s*[集话期話])$").unwrap()
+    });
+    if re_pure.is_match(s) {
+        return true;
+    }
+
+    let re_range_zh = RE_RANGE_ZH
+        .get_or_init(|| Regex::new(r"\d{1,4}\s*[-~～]\s*\d{1,4}\s*[集话期話]").unwrap());
+    re_range_zh.is_match(s)
 }

@@ -1,4 +1,6 @@
-use crate::media::{extract_episode_num, natural_cmp};
+use crate::media::{
+    extract_episode_num_in_folder, is_pure_episode_or_range_filename, natural_cmp,
+};
 use anyhow::{Context, Result, anyhow};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -285,18 +287,9 @@ impl Database {
                 "ALTER TABLE folders ADD COLUMN series_override INTEGER NOT NULL DEFAULT 0",
                 [],
             )?;
-            let _ = self.auto_detect_series_folders(None);
-        } else {
-            // If library has files but zero series folders and zero manual overrides, auto-detect once
-            let series_or_manual: i64 = self.conn.query_row(
-                "SELECT COUNT(*) FROM folders WHERE is_series = 1 OR series_override = 1",
-                [],
-                |r| r.get(0),
-            )?;
-            if series_or_manual == 0 {
-                let _ = self.auto_detect_series_folders(None);
-            }
         }
+        // Re-evaluate non-overridden folders with latest detection rules (fast in-memory pass)
+        let _ = self.auto_detect_series_folders(None);
         Ok(())
     }
 
@@ -491,8 +484,9 @@ impl Database {
         Ok(updated)
     }
 
-    /// Automatically detect leaf series folders (no subfolders, >=2 files, mostly numbered/episodic)
-    /// without overriding any folder explicitly configured by the user.
+    /// Automatically detect leaf series folders without overriding user-configured folders:
+    /// - >=2 files where at least half have episodic numbering (leading, range, folder-prefixed, or trailing)
+    /// - OR 1 file whose filename is purely an episode/range token (e.g. "6.mp4", "1~10.mp4", "1-4.mp4")
     pub fn auto_detect_series_folders(&self, root_id: Option<i64>) -> Result<usize> {
         let mut parent_set: HashSet<i64> = HashSet::new();
         {
@@ -520,14 +514,14 @@ impl Database {
         let candidates: Vec<(i64, String)> = match root_id {
             Some(rid) => {
                 let mut stmt = self.conn.prepare(
-                    "SELECT id, rel_path FROM folders WHERE root_id = ?1 AND series_override = 0 AND rel_path != ''",
+                    "SELECT id, name FROM folders WHERE root_id = ?1 AND series_override = 0 AND rel_path != ''",
                 )?;
                 let rows = stmt.query_map(params![rid], |r| Ok((r.get(0)?, r.get(1)?)))?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()?
             }
             None => {
                 let mut stmt = self.conn.prepare(
-                    "SELECT id, rel_path FROM folders WHERE series_override = 0 AND rel_path != ''",
+                    "SELECT id, name FROM folders WHERE series_override = 0 AND rel_path != ''",
                 )?;
                 let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()?
@@ -535,16 +529,20 @@ impl Database {
         };
 
         let mut marked = 0usize;
-        for (fid, _) in candidates {
+        for (fid, folder_name) in candidates {
             let is_leaf = !parent_set.contains(&fid);
             let files = folder_files.get(&fid);
             let should_be_series = if let (true, Some(list)) = (is_leaf, files) {
                 if list.len() >= 2 {
                     let episodic = list
                         .iter()
-                        .filter(|name| extract_episode_num(name).is_some())
+                        .filter(|name| {
+                            extract_episode_num_in_folder(name, Some(&folder_name)).is_some()
+                        })
                         .count();
                     episodic * 2 >= list.len()
+                } else if list.len() == 1 {
+                    is_pure_episode_or_range_filename(&list[0])
                 } else {
                     false
                 }
@@ -1290,8 +1288,10 @@ impl Database {
             }),
             "name" => matched_files.sort_by(|a, b| natural_cmp(&a.filename, &b.filename)),
             _ => matched_files.sort_by(|a, b| {
-                let ea = extract_episode_num(&a.filename).or(a.episode_num);
-                let eb = extract_episode_num(&b.filename).or(b.episode_num);
+                let ea = extract_episode_num_in_folder(&a.filename, Some(&a.folder_name))
+                    .or(a.episode_num);
+                let eb = extract_episode_num_in_folder(&b.filename, Some(&b.folder_name))
+                    .or(b.episode_num);
                 match (ea, eb) {
                     (Some(va), Some(vb)) => va
                         .partial_cmp(&vb)
