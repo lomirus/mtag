@@ -1,5 +1,5 @@
 use crate::config::AppPaths;
-use crate::db::{Database, FileFilter};
+use crate::db::{AppSettings, Database, FileFilter};
 use crate::opener::{open_with_system, reveal_in_explorer};
 use crate::scanner::{ScanOptions, scan_directory};
 use anyhow::Result;
@@ -49,7 +49,8 @@ pub async fn run_server(
     };
 
     let app = Router::new()
-        // 统计 & 根目录
+        // Settings & stats & roots
+        .route("/api/settings", get(api_get_settings).put(api_update_settings))
         .route("/api/stats", get(api_stats))
         .route("/api/roots", get(api_list_roots))
         .route("/api/roots/scan", post(api_scan_root))
@@ -81,7 +82,7 @@ pub async fn run_server(
             let addr = format!("{}:{}", host, p);
             let l = tokio::net::TcpListener::bind(&addr)
                 .await
-                .map_err(|e| anyhow::anyhow!("绑定 {} 失败（端口可能已被占用）: {}", addr, e))?;
+                .map_err(|e| anyhow::anyhow!("Failed to bind {} (port may already be in use): {}", addr, e))?;
             (l, p)
         }
         None => {
@@ -105,9 +106,9 @@ pub async fn run_server(
     };
 
     let url = format!("http://{}:{}", host, bound_port);
-    println!("mtag 服务已启动: {}", url);
-    println!("数据目录: {}", data_dir_display);
-    println!("按 Ctrl+C 退出。");
+    println!("mtag server listening on {}", url);
+    println!("Data directory: {}", data_dir_display);
+    println!("Press Ctrl+C to stop.");
 
     if auto_open {
         let _ = open_url(&url);
@@ -167,6 +168,25 @@ fn serve_embedded(path: &str) -> Response {
     }
 }
 
+async fn api_get_settings(State(state): State<AppState>) -> Response {
+    let db = state.db.lock().unwrap();
+    match db.get_settings() {
+        Ok(s) => Json(s).into_response(),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn api_update_settings(
+    State(state): State<AppState>,
+    Json(req): Json<AppSettings>,
+) -> Response {
+    let db = state.db.lock().unwrap();
+    match db.update_settings(&req) {
+        Ok(updated) => Json(updated).into_response(),
+        Err(e) => err_response(StatusCode::BAD_REQUEST, e),
+    }
+}
+
 async fn api_stats(State(state): State<AppState>) -> Response {
     let db = state.db.lock().unwrap();
     match db.stats() {
@@ -210,7 +230,7 @@ async fn api_scan_root(State(state): State<AppState>, Json(req): Json<ScanReques
         } else if let Some(rid) = req.root_id {
             match db.get_root(rid) {
                 Ok(Some(r)) => vec![PathBuf::from(r.path)],
-                Ok(None) => return err_response(StatusCode::NOT_FOUND, "未找到对应根目录"),
+                Ok(None) => return err_response(StatusCode::NOT_FOUND, "Root directory not found"),
                 Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
             }
         } else {
@@ -222,7 +242,7 @@ async fn api_scan_root(State(state): State<AppState>, Json(req): Json<ScanReques
     };
 
     if targets.is_empty() {
-        return err_response(StatusCode::BAD_REQUEST, "请提供要扫描的目录路径");
+        return err_response(StatusCode::BAD_REQUEST, "Please provide a directory path to scan");
     }
 
     let db_arc = state.db.clone();
@@ -416,7 +436,7 @@ async fn api_get_file(State(state): State<AppState>, AxumPath(id): AxumPath<i64>
     let db = state.db.lock().unwrap();
     match db.get_file_by_id(id, &state.paths.thumbs_dir) {
         Ok(Some(file)) => Json(file).into_response(),
-        Ok(None) => err_response(StatusCode::NOT_FOUND, "未找到文件"),
+        Ok(None) => err_response(StatusCode::NOT_FOUND, "File not found"),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
@@ -457,7 +477,7 @@ async fn api_open_file(State(state): State<AppState>, AxumPath(id): AxumPath<i64
             Ok(()) => StatusCode::NO_CONTENT.into_response(),
             Err(e) => err_response(StatusCode::BAD_REQUEST, e),
         },
-        Ok(None) => err_response(StatusCode::NOT_FOUND, "未找到文件"),
+        Ok(None) => err_response(StatusCode::NOT_FOUND, "File not found"),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
@@ -472,7 +492,7 @@ async fn api_reveal_file(State(state): State<AppState>, AxumPath(id): AxumPath<i
             Ok(()) => StatusCode::NO_CONTENT.into_response(),
             Err(e) => err_response(StatusCode::BAD_REQUEST, e),
         },
-        Ok(None) => err_response(StatusCode::NOT_FOUND, "未找到文件"),
+        Ok(None) => err_response(StatusCode::NOT_FOUND, "File not found"),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
@@ -487,7 +507,7 @@ async fn api_reveal_folder(State(state): State<AppState>, AxumPath(id): AxumPath
             Ok(()) => StatusCode::NO_CONTENT.into_response(),
             Err(e) => err_response(StatusCode::BAD_REQUEST, e),
         },
-        Ok(None) => err_response(StatusCode::NOT_FOUND, "未找到文件夹"),
+        Ok(None) => err_response(StatusCode::NOT_FOUND, "Folder not found"),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }

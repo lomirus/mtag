@@ -43,7 +43,9 @@ async fn main() -> Result<()> {
                     .collect(),
             };
             if targets.is_empty() {
-                return Err(anyhow!("尚无已挂载根目录，请指定要扫描的路径，例如: mtag scan E:\\Videos"));
+                return Err(anyhow!(
+                    "No mounted roots yet. Specify a directory to scan, e.g.: mtag scan /path/to/videos"
+                ));
             }
             let mut reports = Vec::new();
             for dir in targets {
@@ -55,7 +57,7 @@ async fn main() -> Result<()> {
             } else {
                 for r in reports {
                     println!(
-                        "扫描完成 [{}] -> 新增: {}, 移动认回: {}, 未变动: {}, 清理空目录: {}",
+                        "Scanned [{}] -> added: {}, relocated: {}, unchanged: {}, pruned_folders: {}",
                         r.root_path, r.added, r.relocated, r.unchanged, r.pruned_folders
                     );
                 }
@@ -68,10 +70,10 @@ async fn main() -> Result<()> {
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&roots)?);
             } else if roots.is_empty() {
-                println!("尚无根目录。使用 `mtag scan <目录>` 添加。");
+                println!("No mounted roots yet. Use `mtag scan <directory>` to add one.");
             } else {
                 for r in roots {
-                    println!("[#{}] {}  ({} 个文件)  {}", r.id, r.name, r.file_count, r.path);
+                    println!("[#{}] {}  ({} files)  {}", r.id, r.name, r.file_count, r.path);
                 }
             }
         }
@@ -102,19 +104,23 @@ async fn main() -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&res)?);
             } else {
                 if !res.series_cards.is_empty() {
-                    println!("=== 剧集 ({}) ===", res.series_cards.len());
+                    println!("=== Series ({}) ===", res.series_cards.len());
                     for s in &res.series_cards {
                         let t: Vec<&str> = s.tags.iter().map(|b| b.full.as_str()).collect();
                         println!(
-                            "[剧集 #{}] {} ({} 集)  标签: {}",
+                            "[Series #{}] {} ({} items)  tags: {}",
                             s.folder_id,
                             s.name,
                             s.episode_count,
-                            if t.is_empty() { "-".to_string() } else { t.join(", ") }
+                            if t.is_empty() {
+                                "-".to_string()
+                            } else {
+                                t.join(", ")
+                            }
                         );
                     }
                 }
-                println!("=== 文件 ({}) ===", res.files.len());
+                println!("=== Files ({}) ===", res.files.len());
                 for f in &res.files {
                     let dim = match (f.width, f.height) {
                         (Some(w), Some(h)) => format!("{}x{}", w, h),
@@ -122,12 +128,16 @@ async fn main() -> Result<()> {
                     };
                     let t: Vec<&str> = f.tags.iter().map(|b| b.full.as_str()).collect();
                     println!(
-                        "[#{}] {}  | {} | {} | 标签: {}",
+                        "[#{}] {}  | {} | {} | tags: {}",
                         f.id,
                         f.rel_path,
                         dim,
                         format_size(f.size),
-                        if t.is_empty() { "-".to_string() } else { t.join(", ") }
+                        if t.is_empty() {
+                            "-".to_string()
+                        } else {
+                            t.join(", ")
+                        }
                     );
                 }
             }
@@ -151,16 +161,20 @@ async fn main() -> Result<()> {
             }
             let updated = db
                 .get_file_by_id(file_id, &paths.thumbs_dir)?
-                .ok_or_else(|| anyhow!("未找到文件 ID {}", file_id))?;
+                .ok_or_else(|| anyhow!("File ID {} not found", file_id))?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&updated)?);
             } else {
                 let t: Vec<&str> = updated.tags.iter().map(|b| b.full.as_str()).collect();
                 println!(
-                    "已更新 [#{}] {} -> 标签: {}",
+                    "Updated [#{}] {} -> tags: {}",
                     updated.id,
                     updated.filename,
-                    if t.is_empty() { "-".to_string() } else { t.join(", ") }
+                    if t.is_empty() {
+                        "-".to_string()
+                    } else {
+                        t.join(", ")
+                    }
                 );
             }
         }
@@ -178,7 +192,7 @@ async fn main() -> Result<()> {
             } else {
                 let abs = normalize_abs_path(std::path::Path::new(&target))?;
                 db.find_folder_by_abs_path(&abs)?
-                    .ok_or_else(|| anyhow!("该路径尚未被扫描入库: {}", abs))?
+                    .ok_or_else(|| anyhow!("Folder path has not been scanned yet: {}", abs))?
             };
 
             if let Some(is_series) = series {
@@ -205,7 +219,7 @@ async fn main() -> Result<()> {
                     })
                 );
             } else {
-                println!("已更新文件夹 #{}", folder_id);
+                println!("Updated folder #{}", folder_id);
             }
         }
 
@@ -215,7 +229,7 @@ async fn main() -> Result<()> {
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&tags)?);
             } else if tags.is_empty() {
-                println!("暂无标签。");
+                println!("No tags yet.");
             } else {
                 for t in tags {
                     println!("{}  ({})", t.full, t.file_count);
@@ -229,10 +243,10 @@ async fn main() -> Result<()> {
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&stats)?);
             } else {
-                println!("根目录: {}", stats.root_count);
-                println!("文件夹: {}", stats.folder_count);
-                println!("总文件: {}", stats.file_count);
-                println!("未打标: {}", stats.untagged_count);
+                println!("Roots: {}", stats.root_count);
+                println!("Folders: {}", stats.folder_count);
+                println!("Files: {}", stats.file_count);
+                println!("Untagged: {}", stats.untagged_count);
             }
         }
     }

@@ -5,7 +5,7 @@ use std::process::Command;
 /// 使用操作系统默认程序打开媒体文件（如 PotPlayer / MPV / VLC / IINA）
 pub fn open_with_system(path: &Path) -> Result<()> {
     if !path.exists() {
-        return Err(anyhow!("文件不存在: {}", path.display()));
+        return Err(anyhow!("File not found: {}", path.display()));
     }
 
     #[cfg(windows)]
@@ -30,7 +30,7 @@ pub fn open_with_system(path: &Path) -> Result<()> {
 /// 在系统资源管理器中定位并选中该文件
 pub fn reveal_in_explorer(path: &Path) -> Result<()> {
     if !path.exists() {
-        return Err(anyhow!("路径不存在: {}", path.display()));
+        return Err(anyhow!("Path not found: {}", path.display()));
     }
 
     #[cfg(windows)]

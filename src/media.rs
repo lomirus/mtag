@@ -29,7 +29,7 @@ pub fn classify_media_type(ext: &str) -> Option<&'static str> {
 
 pub fn compute_md5(path: &Path) -> Result<String> {
     let mut file =
-        File::open(path).with_context(|| format!("读取文件计算 MD5 失败: {}", path.display()))?;
+        File::open(path).with_context(|| format!("Failed to read file for MD5: {}", path.display()))?;
     let mut hasher = Md5::new();
     let mut buf = vec![0u8; 1024 * 1024]; // 1 MiB 缓冲区，兼顾速度与低内存
     loop {

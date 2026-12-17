@@ -1,17 +1,17 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mtag — 媒体资源管理器</title>
+  <title>mtag — Media Explorer</title>
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
   <div class="app-shell">
-    <!-- 顶部工具栏 -->
+    <!-- Top toolbar -->
     <header class="topbar">
       <div class="topbar-left">
-        <span class="brand" id="btn-home" title="回到全部文件">mtag</span>
+        <span class="brand" id="btn-home" data-i18n-title="homeTitle" title="Back to all files">mtag</span>
         <nav class="breadcrumbs" id="breadcrumbs"></nav>
       </div>
       <div class="topbar-right">
@@ -19,45 +19,47 @@
           type="search"
           id="search-input"
           class="search-input"
-          placeholder="搜索文件名、路径或标签…"
+          data-i18n-placeholder="searchPlaceholder"
+          placeholder="Search name, path, or tag…"
           autocomplete="off"
         />
-        <select id="sort-select" class="select-ctrl" title="排序方式">
-          <option value="episode">默认 / 集数顺序</option>
-          <option value="name">按名称</option>
-          <option value="mtime">按修改时间</option>
-          <option value="size">按文件大小</option>
-          <option value="duration">按时长</option>
+        <select id="sort-select" class="select-ctrl" data-i18n-title="sortTitle" title="Sort order">
+          <option value="episode" data-i18n="sortEpisode">Default / Episode</option>
+          <option value="name" data-i18n="sortName">Name</option>
+          <option value="mtime" data-i18n="sortMtime">Modified time</option>
+          <option value="size" data-i18n="sortSize">File size</option>
+          <option value="duration" data-i18n="sortDuration">Duration</option>
         </select>
-        <label class="toggle-inline" title="将标记为剧集的文件夹折叠为单条合集">
+        <label class="toggle-inline" data-i18n-title="collapseSeriesTitle" title="Collapse folders marked as series into single items">
           <input type="checkbox" id="chk-collapse-series" checked />
-          <span>折叠剧集</span>
+          <span data-i18n="collapseSeries">Collapse series</span>
         </label>
-        <div class="view-switch" role="group" aria-label="视图切换">
-          <button type="button" id="btn-view-list" class="seg-btn active" title="列表视图">列表</button>
-          <button type="button" id="btn-view-grid" class="seg-btn" title="缩略图视图">网格</button>
+        <div class="view-switch" role="group">
+          <button type="button" id="btn-view-list" class="seg-btn active" data-i18n="viewList">List</button>
+          <button type="button" id="btn-view-grid" class="seg-btn" data-i18n="viewGrid">Grid</button>
         </div>
-        <button type="button" id="btn-rescan" class="btn-ghost" title="增量重扫全部已挂载目录">刷新扫描</button>
-        <button type="button" id="btn-add-root" class="btn-primary">+ 添加目录</button>
+        <button type="button" id="btn-rescan" class="btn-ghost" data-i18n="rescan" data-i18n-title="rescanTitle">Rescan</button>
+        <button type="button" id="btn-add-root" class="btn-primary" data-i18n="addDir">+ Add Folder</button>
+        <button type="button" id="btn-settings" class="btn-ghost" data-i18n="settings" data-i18n-title="settingsTitle">Settings</button>
       </div>
     </header>
 
-    <!-- 三栏主体 -->
+    <!-- Three-column explorer workspace -->
     <div class="workspace">
-      <!-- 左侧栏：快捷视图 + 文件夹树 + 多维属性筛选 -->
+      <!-- Left sidebar -->
       <aside class="sidebar">
         <section class="side-section">
-          <div class="side-title">视图</div>
+          <div class="side-title" data-i18n="sideViews">VIEWS</div>
           <ul class="nav-list" id="quick-views">
             <li>
               <button type="button" class="nav-item active" data-mode="all">
-                <span>全部文件</span>
+                <span data-i18n="allFiles">All Files</span>
                 <span class="muted-count" id="stat-all">0</span>
               </button>
             </li>
             <li>
               <button type="button" class="nav-item" data-mode="untagged">
-                <span>未打标签</span>
+                <span data-i18n="untagged">Untagged</span>
                 <span class="muted-count" id="stat-untagged">0</span>
               </button>
             </li>
@@ -65,84 +67,118 @@
         </section>
 
         <section class="side-section">
-          <div class="side-title">文件夹</div>
+          <div class="side-title" data-i18n="sideFolders">FOLDERS</div>
           <div id="folder-tree" class="folder-tree"></div>
         </section>
 
         <section class="side-section">
           <div class="side-title-row">
-            <span class="side-title">属性标签</span>
-            <span class="hint-text" title="左键点击包含该标签，右键点击排除该标签">点击筛选 · 右键排除</span>
+            <span class="side-title" data-i18n="sideTags">TAGS</span>
+            <span
+              class="hint-text"
+              data-i18n="tagFilterHint"
+              data-i18n-title="tagFilterHintTitle"
+              title="Left-click to include tag, right-click to exclude tag"
+            >Click include · Right-click exclude</span>
           </div>
           <div id="tag-facets" class="tag-facets"></div>
         </section>
       </aside>
 
-      <!-- 中间主区域 -->
+      <!-- Main content pane -->
       <main class="main-pane">
-        <!-- 当前激活的筛选条件条 -->
         <div id="active-filters-bar" class="active-filters-bar hidden"></div>
-
-        <!-- 内容展示区 -->
         <div id="content-area" class="content-area"></div>
       </main>
 
-      <!-- 右侧极简属性检查器 -->
+      <!-- Right property inspector -->
       <aside class="inspector" id="inspector">
-        <div class="inspector-empty">
-          选中任意文件或进入文件夹以查看属性与编辑标签
+        <div class="inspector-empty" data-i18n="inspectorEmpty">
+          Select a file or open a folder to view properties and edit tags
         </div>
       </aside>
     </div>
 
-    <!-- 底部状态条 -->
+    <!-- Bottom status bar -->
     <footer class="statusbar">
-      <span id="status-left">就绪</span>
-      <span id="status-right" class="muted">原文件只读保护 · MD5 不变</span>
+      <span id="status-left" data-i18n="statusReady">Ready</span>
+      <span id="status-right" class="muted" data-i18n="statusReadOnly">Read-only on source files · Checksums preserved</span>
     </footer>
   </div>
 
-  <!-- 添加扫描目录弹窗 -->
+  <!-- Add folder modal -->
   <div id="modal-scan" class="modal-backdrop hidden">
     <div class="modal-card">
       <div class="modal-header">
-        <span>添加媒体目录（只读扫描）</span>
+        <span data-i18n="scanModalTitle">Add Folder (Read-Only Scan)</span>
         <button type="button" class="icon-close" id="btn-close-scan">&times;</button>
       </div>
       <div class="modal-body">
-        <p class="modal-desc">输入本地文件夹完整路径。mtag 仅做只读索引，不会修改原文件或在该目录生成任何额外文件。</p>
+        <p class="modal-desc" data-i18n="scanModalDesc">
+          Enter a local directory path. mtag only reads your files and never writes extra files into your folders.
+        </p>
         <input
           type="text"
           id="input-scan-path"
           class="text-input"
-          placeholder="例如：E:\Videos 或 /Users/name/Movies"
+          data-i18n-placeholder="scanPathPlaceholder"
+          placeholder="e.g. E:\Videos or /Users/name/Movies"
         />
         <div class="modal-options">
           <label class="toggle-inline">
             <input type="checkbox" id="chk-scan-md5" checked />
-            <span>计算文件指纹（移动或重命名文件后自动保留标签）</span>
+            <span data-i18n="scanOptMd5">Compute file fingerprint (preserves tags when files are moved or renamed)</span>
           </label>
           <label class="toggle-inline">
             <input type="checkbox" id="chk-scan-thumbs" checked />
-            <span>生成独立缩略图</span>
+            <span data-i18n="scanOptThumbs">Generate thumbnails in isolated data directory</span>
           </label>
         </div>
         <div id="scan-modal-msg" class="form-msg"></div>
       </div>
       <div class="modal-footer">
-        <button type="button" class="btn-ghost" id="btn-cancel-scan">取消</button>
-        <button type="button" class="btn-primary" id="btn-confirm-scan">开始扫描</button>
+        <button type="button" class="btn-ghost" id="btn-cancel-scan" data-i18n="cancel">Cancel</button>
+        <button type="button" class="btn-primary" id="btn-confirm-scan" data-i18n="startScan">Start Scan</button>
       </div>
     </div>
   </div>
 
-  <!-- 极简内置播放弹窗 -->
+  <!-- Settings modal -->
+  <div id="modal-settings" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span data-i18n="settingsModalTitle">Settings</span>
+        <button type="button" class="icon-close" id="btn-close-settings">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="setting-row">
+          <label class="setting-label" for="select-language" data-i18n="settingsLanguage">Interface Language</label>
+          <select id="select-language" class="select-ctrl" style="width: 180px;"></select>
+        </div>
+        <p class="modal-desc" data-i18n="settingsLanguageDesc">
+          Applies immediately and is saved to your local mtag database.
+        </p>
+
+        <div class="setting-divider"></div>
+
+        <div>
+          <div class="insp-section-title" data-i18n="settingsRoots">Mounted Directories</div>
+          <div id="settings-roots-list" class="roots-list"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn-primary" id="btn-done-settings" data-i18n="close">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Minimal preview player modal -->
   <div id="modal-player" class="modal-backdrop hidden">
     <div class="player-card">
       <div class="modal-header">
         <span id="player-title" class="truncate"></span>
         <div class="player-actions">
-          <button type="button" class="btn-ghost" id="btn-player-system">本机播放器打开</button>
+          <button type="button" class="btn-ghost" id="btn-player-system" data-i18n="playerOpenSystem">Open in System Player</button>
           <button type="button" class="icon-close" id="btn-close-player">&times;</button>
         </div>
       </div>
@@ -150,7 +186,6 @@
     </div>
   </div>
 
-  <!-- 标签自动补全列表 -->
   <datalist id="tag-suggestions"></datalist>
 
   <script type="module" src="/app.js"></script>

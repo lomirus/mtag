@@ -1,43 +1,53 @@
 # mtag
 
-极简、跨平台（Windows / macOS / Linux）、纯本地、非破坏性的多维媒体标签与资源管理器，由 Rust 单文件二进制驱动。
+A minimal, cross-platform (Windows / macOS / Linux), local-first, non-destructive multi-dimensional media tagger and explorer, built as a single Rust binary.
 
-## 设计原则
+## Design Principles
 
-- **原文件 100% 只读**：不修改原视频/音频的任何字节（保护 MD5 永久不变），不在原媒体目录生成任何伴生文件。
-- **脱离软件正常浏览**：原目录结构原封不动，随时可用系统资源管理器正常浏览和打开文件。
-- **树形目录 + 多维正交标签并存**：既能像资源管理器一样点进《西部世界》按第 1~10 集顺序看（支持剧集折叠与文件夹标签继承），也能跨目录按任意无序属性组合筛选（如 `题材:古装` + `演员:A` + `演员:B` + `竖屏`）。
-- **技术属性自动提取**：通过 `ffprobe` 自动提取分辨率、时长、编码等基础信息。
-- **AI 自动化友好**：完整 CLI（全部支持 `--json`）与本地 REST API，并记录标签来源（`manual` / `ai`），保护人工标签不被 AI 覆盖。
+- **100% Read-Only on Source Files**: Never modifies a single byte of your original video/audio files (preserving MD5/SHA256 checksums) and never writes sidecar files into your media folders.
+- **Standalone File System**: Your original directory structure remains completely intact and directly browsable in your OS file manager without `mtag`.
+- **Folder Tree + Multi-Dimensional Tags Together**: Browse series folders (e.g., `Westworld/S01E01..S01E10`) like a classic file explorer with series collapsing and inherited folder tags, while filtering across all directories by any unordered combination of attributes (`genre:scifi`, `actor:A`, `actor:B`, etc.).
+- **AI & Automation Friendly**: Complete CLI (all commands support `--json`) and local REST API, with tag provenance tracking (`manual` vs `ai`) so automated runs never overwrite manual edits.
+- **Multi-Language Web UI**: Supports English (default), Simplified Chinese (`简体中文`), and Traditional Chinese (`繁體中文`) in Settings.
 
-## 快速开始
+## Quick Start
+
+Requires `ffmpeg` / `ffprobe` in `PATH` for reading resolution/duration metadata and generating video thumbnails.
 
 ```bash
-# 编译（单一二进制，内嵌 SQLite 与 Web 界面）
+# Build single self-contained binary (embeds SQLite and the web UI)
 cargo build --release
 
-# 1. 只读扫描媒体目录
-mtag scan "E:\Videos"
+# 1. Scan a directory (read-only)
+mtag scan "/path/to/videos"
 
-# 2. 启动本地 Web 资源管理器（默认从 18470 自动选择空闲端口）
+# 2. Start the local web explorer (automatically picks an available port starting at 18470)
 mtag serve --open
 ```
 
-## 常用 CLI 命令（便于脚本与 AI 调用）
+## CLI Usage (Scripting & AI Automation)
 
 ```bash
-# 列出尚未打标签的文件（JSON 输出给 AI）
+# List untagged files as JSON for AI workflows
 mtag list --untagged --limit 20 --json
 
-# 按多维属性组合筛选（条件顺序无关）
-mtag list --tag 题材:古装 --tag 演员:A --tag 画幅:竖屏
+# Combine arbitrary multi-dimensional tags (order-independent)
+mtag list --tag genre:historical --tag actor:A --exclude orientation:landscape
 
-# 给单个文件打标（标记来源为 ai）
-mtag tag 12 --add 题材:古装 --add 演员:A --add 演员:B --source ai
+# Tag a file (marked with source=ai)
+mtag tag 12 --add genre:historical --add actor:A --add actor:B --source ai
 
-# 将文件夹标记为剧集并打上统一标签（子文件自动继承）
-mtag folder-tag "E:\Videos\西部世界" --series true --add 题材:科幻 --add 演员:A
+# Mark a folder as a series and attach inherited folder-level tags
+mtag folder-tag "/path/to/videos/Westworld" --series true --add genre:scifi --add actor:A
 
-# 查看统计
+# Show library summary
 mtag stats
 ```
+
+## REST API Overview
+
+- `GET /api/settings`, `PUT /api/settings` — Read/update UI settings (e.g., `{"language": "en" | "zh-CN" | "zh-TW"}`)
+- `GET /api/stats`, `GET /api/roots`, `POST /api/roots/scan`
+- `GET /api/folders`, `POST /api/folders/{id}/series`, `POST /api/folders/{id}/tags`
+- `GET /api/tags`, `GET /api/browse`, `GET /api/files/{id}`, `POST /api/files/{id}/tags`
+- `GET /api/thumbs/{id}`, `GET /api/stream/{id}` (HTTP Range streaming)

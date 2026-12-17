@@ -1,4 +1,4 @@
-// 极简媒体资源管理器前端（原生 ES Module，零构建依赖）
+import { LANGUAGES, applyStaticI18n, getLang, setLang, t } from "/i18n.js";
 
 const state = {
   mode: "all", // all | untagged | folder
@@ -10,6 +10,7 @@ const state = {
   sortBy: "episode",
   view: "list", // list | grid
 
+  roots: [],
   folders: [],
   expandedFolders: new Set(),
   tags: [],
@@ -29,7 +30,7 @@ async function api(path, options = {}) {
     ...options,
   });
   if (!res.ok) {
-    let msg = `请求失败 (${res.status})`;
+    let msg = t("requestFailed", { status: res.status });
     try {
       const body = await res.json();
       if (body.error) msg = body.error;
@@ -82,19 +83,32 @@ function hasActiveFilters() {
   );
 }
 
-// --- 数据加载 ---
+// --- Data loading ---
+
+async function loadSettings() {
+  try {
+    const s = await api("/api/settings");
+    if (s?.language) {
+      setLang(s.language);
+    }
+  } catch {
+    applyStaticI18n();
+  }
+  syncLanguageSelect();
+}
 
 async function refreshMeta() {
-  const [stats, folders, tags] = await Promise.all([
+  const [stats, roots, folders, tags] = await Promise.all([
     api("/api/stats"),
+    api("/api/roots"),
     api("/api/folders"),
     api("/api/tags"),
   ]);
   state.stats = stats;
+  state.roots = roots;
   state.folders = folders;
   state.tags = tags;
 
-  // 默认展开所有顶层根目录
   for (const f of folders) {
     if (f.parent_id === null) {
       state.expandedFolders.add(f.id);
@@ -107,6 +121,7 @@ async function refreshMeta() {
   renderFolderTree();
   renderTagFacets();
   renderTagSuggestions();
+  renderSettingsRoots();
 }
 
 async function refreshContent() {
@@ -116,7 +131,6 @@ async function refreshContent() {
   const params = new URLSearchParams();
   if (state.folderId != null) {
     params.set("folder_id", String(state.folderId));
-    // 存在搜索或标签/属性筛选时递归查找子目录；纯浏览文件夹时只看当前目录
     params.set("recursive", hasActiveFilters() ? "1" : "0");
   } else {
     params.set("recursive", "1");
@@ -125,13 +139,12 @@ async function refreshContent() {
   if (state.mode === "untagged") params.set("untagged", "1");
   if (state.collapseSeries) params.set("collapse_series", "1");
   params.set("sort_by", state.sortBy);
-  for (const t of state.tagsAll) params.append("tag", t);
-  for (const x of state.tagsExclude) params.append("exclude", x);
+  for (const tag of state.tagsAll) params.append("tag", tag);
+  for (const ex of state.tagsExclude) params.append("exclude", ex);
 
-  setStatus("正在加载…");
+  setStatus(t("statusLoading"));
   state.browseData = await api(`/api/browse?${params.toString()}`);
 
-  // 同步当前选中文件详情
   if (state.selectedFileId != null) {
     const found = state.browseData.files.find((f) => f.id === state.selectedFileId);
     if (found) {
@@ -142,15 +155,28 @@ async function refreshContent() {
     }
   }
 
+  rerenderDynamicViews();
+}
+
+function rerenderDynamicViews() {
+  renderQuickViews();
+  renderFolderTree();
+  renderTagFacets();
   renderBreadcrumbs();
+  renderActiveFiltersBar();
   renderContentArea();
   renderInspector();
+  renderSettingsRoots();
 
-  const totalCount =
-    state.browseData.subfolders.length +
-    state.browseData.series_cards.length +
-    state.browseData.files.length;
-  setStatus(`共 ${totalCount} 项（文件 ${state.browseData.files.length}）`);
+  if (state.browseData) {
+    const totalCount =
+      state.browseData.subfolders.length +
+      state.browseData.series_cards.length +
+      state.browseData.files.length;
+    setStatus(t("statusCount", { total: totalCount, files: state.browseData.files.length }));
+  } else {
+    setStatus(t("statusReady"));
+  }
 }
 
 async function refreshAll() {
@@ -158,7 +184,7 @@ async function refreshAll() {
   await refreshContent();
 }
 
-// --- 左侧栏渲染 ---
+// --- Left sidebar ---
 
 function renderQuickViews() {
   document.querySelectorAll("#quick-views .nav-item").forEach((btn) => {
@@ -171,7 +197,7 @@ function renderQuickViews() {
 function renderFolderTree() {
   const container = $("folder-tree");
   if (!state.folders.length) {
-    container.innerHTML = `<div class="muted" style="padding:4px 8px;font-size:12px;">尚未添加目录</div>`;
+    container.innerHTML = `<div class="muted" style="padding:4px 8px;font-size:12px;">${escapeHtml(t("noFoldersYet"))}</div>`;
     return;
   }
 
@@ -194,7 +220,7 @@ function renderFolderTree() {
         <div class="tree-row ${active ? "active" : ""}" data-fid="${f.id}" style="padding-left:${indent}px">
           <span class="tree-caret" data-toggle="${f.id}">${hasChildren ? (expanded ? "▾" : "▸") : ""}</span>
           <span class="tree-label" title="${escapeHtml(f.rel_path || f.name)}">${escapeHtml(f.name)}</span>
-          ${f.is_series ? `<span class="series-dot">剧集</span>` : ""}
+          ${f.is_series ? `<span class="series-dot">${escapeHtml(t("seriesBadge"))}</span>` : ""}
           <span class="muted-count">${f.file_count}</span>
         </div>
       `);
@@ -225,24 +251,24 @@ function renderFolderTree() {
 function renderTagFacets() {
   const container = $("tag-facets");
   if (!state.tags.length) {
-    container.innerHTML = `<div class="muted" style="font-size:12px;">暂无标签，选中文件或文件夹即可添加</div>`;
+    container.innerHTML = `<div class="muted" style="font-size:12px;">${escapeHtml(t("noTagsYet"))}</div>`;
     return;
   }
 
   const byDim = new Map();
-  for (const t of state.tags) {
-    if (!byDim.has(t.dimension)) byDim.set(t.dimension, []);
-    byDim.get(t.dimension).push(t);
+  for (const tag of state.tags) {
+    if (!byDim.has(tag.dimension)) byDim.set(tag.dimension, []);
+    byDim.get(tag.dimension).push(tag);
   }
 
   const parts = [];
   for (const [dim, list] of byDim.entries()) {
     const chips = list
-      .map((t) => {
-        const isInc = state.tagsAll.includes(t.full);
-        const isExc = state.tagsExclude.includes(t.full);
+      .map((tag) => {
+        const isInc = state.tagsAll.includes(tag.full);
+        const isExc = state.tagsExclude.includes(tag.full);
         const cls = isInc ? "active" : isExc ? "excluded" : "";
-        return `<button type="button" class="filter-chip ${cls}" data-tag="${escapeHtml(t.full)}" title="${escapeHtml(t.full)} (${t.file_count})">${escapeHtml(t.name)} <span class="muted-count">${t.file_count}</span></button>`;
+        return `<button type="button" class="filter-chip ${cls}" data-tag="${escapeHtml(tag.full)}" title="${escapeHtml(tag.full)} (${tag.file_count})">${escapeHtml(tag.name)} <span class="muted-count">${tag.file_count}</span></button>`;
       })
       .join("");
     parts.push(`
@@ -267,14 +293,14 @@ function renderTagFacets() {
 function renderTagSuggestions() {
   const dl = $("tag-suggestions");
   dl.innerHTML = state.tags
-    .map((t) => `<option value="${escapeHtml(t.full)}"></option>`)
+    .map((tag) => `<option value="${escapeHtml(tag.full)}"></option>`)
     .join("");
 }
 
 function renderBreadcrumbs() {
   const nav = $("breadcrumbs");
   const crumbs = [
-    `<button type="button" class="crumb-btn ${state.folderId == null ? "current" : ""}" data-fid="">全部文件</button>`,
+    `<button type="button" class="crumb-btn ${state.folderId == null ? "current" : ""}" data-fid="">${escapeHtml(t("allFiles"))}</button>`,
   ];
   const list = state.browseData?.breadcrumbs || [];
   list.forEach((f, idx) => {
@@ -306,16 +332,16 @@ function renderActiveFiltersBar() {
   const bar = $("active-filters-bar");
   const pills = [];
   if (state.mode === "untagged") {
-    pills.push(`<span class="active-pill">仅未打标签 <button data-clear="untagged">&times;</button></span>`);
+    pills.push(`<span class="active-pill">${escapeHtml(t("filterUntaggedOnly"))} <button data-clear="untagged">&times;</button></span>`);
   }
-  for (const t of state.tagsAll) {
-    pills.push(`<span class="active-pill">包含 ${escapeHtml(t)} <button data-clear-inc="${escapeHtml(t)}">&times;</button></span>`);
+  for (const tag of state.tagsAll) {
+    pills.push(`<span class="active-pill">${escapeHtml(t("filterInclude", { tag }))} <button data-clear-inc="${escapeHtml(tag)}">&times;</button></span>`);
   }
   for (const x of state.tagsExclude) {
-    pills.push(`<span class="active-pill exclude">排除 ${escapeHtml(x)} <button data-clear-exc="${escapeHtml(x)}">&times;</button></span>`);
+    pills.push(`<span class="active-pill exclude">${escapeHtml(t("filterExclude", { tag: x }))} <button data-clear-exc="${escapeHtml(x)}">&times;</button></span>`);
   }
   if (state.query.trim()) {
-    pills.push(`<span class="active-pill">搜索: ${escapeHtml(state.query.trim())} <button data-clear="query">&times;</button></span>`);
+    pills.push(`<span class="active-pill">${escapeHtml(t("filterSearch", { q: state.query.trim() }))} <button data-clear="query">&times;</button></span>`);
   }
 
   if (!pills.length) {
@@ -327,7 +353,7 @@ function renderActiveFiltersBar() {
   bar.classList.remove("hidden");
   bar.innerHTML =
     pills.join("") +
-    `<button type="button" class="clear-filters-btn" id="btn-clear-all-filters">清空筛选</button>`;
+    `<button type="button" class="clear-filters-btn" id="btn-clear-all-filters">${escapeHtml(t("clearFilters"))}</button>`;
 
   bar.querySelectorAll("[data-clear]").forEach((b) => {
     b.addEventListener("click", () => {
@@ -342,14 +368,14 @@ function renderActiveFiltersBar() {
   });
   bar.querySelectorAll("[data-clear-inc]").forEach((b) => {
     b.addEventListener("click", () => {
-      state.tagsAll = state.tagsAll.filter((t) => t !== b.dataset.clearInc);
+      state.tagsAll = state.tagsAll.filter((tag) => tag !== b.dataset.clearInc);
       renderTagFacets();
       refreshContent();
     });
   });
   bar.querySelectorAll("[data-clear-exc]").forEach((b) => {
     b.addEventListener("click", () => {
-      state.tagsExclude = state.tagsExclude.filter((t) => t !== b.dataset.clearExc);
+      state.tagsExclude = state.tagsExclude.filter((tag) => tag !== b.dataset.clearExc);
       renderTagFacets();
       refreshContent();
     });
@@ -357,7 +383,7 @@ function renderActiveFiltersBar() {
   $("btn-clear-all-filters").addEventListener("click", clearAllFilters);
 }
 
-// --- 中间内容区渲染 ---
+// --- Main content pane ---
 
 function renderContentArea() {
   const area = $("content-area");
@@ -367,9 +393,9 @@ function renderContentArea() {
   if (!state.folders.length) {
     area.innerHTML = `
       <div class="empty-state">
-        <h3>尚未添加任何媒体目录</h3>
-        <p>点击右上角「+ 添加目录」，mtag 会以只读方式扫描视频和音频，绝不修改原文件。</p>
-        <button type="button" class="btn-primary" id="btn-empty-add">+ 添加目录</button>
+        <h3>${escapeHtml(t("emptyNoDirsTitle"))}</h3>
+        <p>${escapeHtml(t("emptyNoDirsDesc"))}</p>
+        <button type="button" class="btn-primary" id="btn-empty-add">${escapeHtml(t("addDir"))}</button>
       </div>
     `;
     $("btn-empty-add").addEventListener("click", openScanModal);
@@ -384,8 +410,8 @@ function renderContentArea() {
   if (!hasItems) {
     area.innerHTML = `
       <div class="empty-state">
-        <h3>没有匹配的项目</h3>
-        <p>可以调整筛选条件，或切换到其他文件夹查看。</p>
+        <h3>${escapeHtml(t("emptyNoMatchTitle"))}</h3>
+        <p>${escapeHtml(t("emptyNoMatchDesc"))}</p>
       </div>
     `;
     return;
@@ -403,8 +429,8 @@ function renderTagInlineHtml(tags) {
   return `<div class="tag-inline-list">${tags
     .slice(0, 4)
     .map(
-      (t) =>
-        `<span class="tag-badge ${t.inherited ? "inherited" : ""} ${t.source === "ai" ? "ai" : ""}" title="${escapeHtml(t.full)}">${escapeHtml(t.full)}</span>`
+      (tag) =>
+        `<span class="tag-badge ${tag.inherited ? "inherited" : ""} ${tag.source === "ai" ? "ai" : ""}" title="${escapeHtml(tag.full)}">${escapeHtml(tag.full)}</span>`
     )
     .join("")}${tags.length > 4 ? `<span class="muted">+${tags.length - 4}</span>` : ""}</div>`;
 }
@@ -419,10 +445,10 @@ function renderListView(area, data) {
           <div class="name-cell">
             <span class="row-icon">📁</span>
             <span class="truncate">${escapeHtml(d.name)}</span>
-            ${d.is_series ? `<span class="series-dot">剧集</span>` : ""}
+            ${d.is_series ? `<span class="series-dot">${escapeHtml(t("seriesBadge"))}</span>` : ""}
           </div>
         </td>
-        <td class="muted">文件夹 (${d.file_count})</td>
+        <td class="muted">${escapeHtml(t("folderKind", { count: d.file_count }))}</td>
         <td class="muted">-</td>
         <td class="muted">-</td>
         <td>${renderTagInlineHtml(d.tags)}</td>
@@ -440,10 +466,10 @@ function renderListView(area, data) {
           <div class="name-cell">
             ${thumb}
             <span class="truncate">${escapeHtml(s.name)}</span>
-            <span class="series-dot">剧集 · ${s.episode_count} 集</span>
+            <span class="series-dot">${escapeHtml(t("seriesBadgeCount", { count: s.episode_count }))}</span>
           </div>
         </td>
-        <td class="muted">合集</td>
+        <td class="muted">${escapeHtml(t("seriesCollection"))}</td>
         <td class="muted">-</td>
         <td class="muted">${formatSize(s.total_size)}</td>
         <td>${renderTagInlineHtml(s.tags)}</td>
@@ -459,7 +485,9 @@ function renderListView(area, data) {
     const dim =
       f.width && f.height
         ? `${f.width}×${f.height}`
-        : (f.ext ? f.ext.toUpperCase() : "-");
+        : f.ext
+          ? f.ext.toUpperCase()
+          : "-";
     rows.push(`
       <tr class="explorer-row ${selected ? "selected" : ""}" data-file-id="${f.id}">
         <td>
@@ -480,11 +508,11 @@ function renderListView(area, data) {
     <table class="explorer-table">
       <thead>
         <tr>
-          <th style="width:38%">名称</th>
-          <th style="width:14%">规格</th>
-          <th style="width:9%">时长</th>
-          <th style="width:10%">大小</th>
-          <th style="width:29%">标签</th>
+          <th style="width:38%">${escapeHtml(t("colName"))}</th>
+          <th style="width:14%">${escapeHtml(t("colSpec"))}</th>
+          <th style="width:9%">${escapeHtml(t("colDuration"))}</th>
+          <th style="width:10%">${escapeHtml(t("colSize"))}</th>
+          <th style="width:29%">${escapeHtml(t("colTags"))}</th>
         </tr>
       </thead>
       <tbody>${rows.join("")}</tbody>
@@ -504,12 +532,12 @@ function renderGridView(area, data) {
         <div class="grid-card" data-folder-open="${d.id}">
           <div class="grid-thumb-wrap">
             <span class="thumb-placeholder">📁</span>
-            <span class="thumb-corner">${d.file_count} 项</span>
+            <span class="thumb-corner">${escapeHtml(t("itemsUnit", { count: d.file_count }))}</span>
           </div>
           <div class="grid-card-body">
             <div class="grid-card-title" title="${escapeHtml(d.name)}">${escapeHtml(d.name)}</div>
             <div class="grid-card-meta">
-              <span>${d.is_series ? "剧集文件夹" : "文件夹"}</span>
+              <span>${escapeHtml(d.is_series ? t("gridSeriesFolderSubtitle") : t("gridFolderSubtitle"))}</span>
             </div>
           </div>
         </div>
@@ -523,19 +551,19 @@ function renderGridView(area, data) {
         <div class="grid-card" data-folder-open="${s.folder_id}">
           <div class="grid-thumb-wrap">
             ${thumb}
-            <span class="thumb-corner">${s.episode_count} 集</span>
+            <span class="thumb-corner">${escapeHtml(t("itemsUnit", { count: s.episode_count }))}</span>
           </div>
           <div class="grid-card-body">
             <div class="grid-card-title" title="${escapeHtml(s.name)}">${escapeHtml(s.name)}</div>
             <div class="grid-card-meta">
-              <span>剧集合集</span>
+              <span>${escapeHtml(t("gridSeriesSubtitle"))}</span>
               <span>${formatSize(s.total_size)}</span>
             </div>
           </div>
         </div>
       `);
     }
-    sections.push(`<div class="grid-section-title">文件夹与剧集</div><div class="media-grid">${cards.join("")}</div>`);
+    sections.push(`<div class="grid-section-title">${escapeHtml(t("gridFoldersSection"))}</div><div class="media-grid">${cards.join("")}</div>`);
   }
 
   if (data.files.length) {
@@ -546,7 +574,9 @@ function renderGridView(area, data) {
         : `<span class="thumb-placeholder">${f.media_type === "audio" ? "♪" : f.media_type === "image" ? "🖼" : "▶"}</span>`;
       const corner = f.duration_sec
         ? formatDuration(f.duration_sec)
-        : (f.ext ? f.ext.toUpperCase() : "");
+        : f.ext
+          ? f.ext.toUpperCase()
+          : "";
       return `
         <div class="grid-card ${selected ? "selected" : ""}" data-file-id="${f.id}">
           <div class="grid-thumb-wrap">
@@ -556,14 +586,14 @@ function renderGridView(area, data) {
           <div class="grid-card-body">
             <div class="grid-card-title" title="${escapeHtml(f.filename)}">${escapeHtml(f.filename)}</div>
             <div class="grid-card-meta">
-              <span>${f.width && f.height ? `${f.width}×${f.height}` : (f.ext ? f.ext.toUpperCase() : "-")}</span>
+              <span>${f.width && f.height ? `${f.width}×${f.height}` : f.ext ? f.ext.toUpperCase() : "-"}</span>
               <span>${formatSize(f.size)}</span>
             </div>
           </div>
         </div>
       `;
     });
-    sections.push(`<div class="grid-section-title">媒体文件</div><div class="media-grid">${cards.join("")}</div>`);
+    sections.push(`<div class="grid-section-title">${escapeHtml(t("gridFilesSection"))}</div><div class="media-grid">${cards.join("")}</div>`);
   }
 
   area.innerHTML = sections.join("");
@@ -588,7 +618,7 @@ function bindItemEvents(area) {
   });
 }
 
-// --- 右侧属性检查器 ---
+// --- Right property inspector ---
 
 function renderInspector() {
   const insp = $("inspector");
@@ -601,38 +631,38 @@ function renderInspector() {
     const tagPills = f.tags.length
       ? f.tags
           .map(
-            (t) => `
-          <span class="tag-removable ${t.inherited ? "inherited" : ""}" title="${t.inherited ? "继承自上级文件夹" : `来源: ${t.source}`}">
-            <span>${escapeHtml(t.full)}</span>
-            ${t.inherited ? `<span style="font-size:10px;">继承</span>` : `<button type="button" data-rm-file-tag="${t.id}" title="移除标签">&times;</button>`}
+            (tag) => `
+          <span class="tag-removable ${tag.inherited ? "inherited" : ""}" title="${escapeHtml(tag.inherited ? t("inheritedTitle") : t("tagSourceTitle", { source: tag.source }))}">
+            <span>${escapeHtml(tag.full)}</span>
+            ${tag.inherited ? `<span style="font-size:10px;">${escapeHtml(t("inheritedBadge"))}</span>` : `<button type="button" data-rm-file-tag="${tag.id}" title="${escapeHtml(t("removeTagTitle"))}">&times;</button>`}
           </span>
         `
           )
           .join("")
-      : `<span class="muted" style="font-size:12px;">暂无标签</span>`;
+      : `<span class="muted" style="font-size:12px;">${escapeHtml(t("noFileTags"))}</span>`;
 
     insp.innerHTML = `
-      <div class="insp-preview" id="insp-play-trigger" title="点击预览播放">${preview}</div>
+      <div class="insp-preview" id="insp-play-trigger" title="${escapeHtml(t("previewPlayTitle"))}">${preview}</div>
       <h3 class="insp-title">${escapeHtml(f.filename)}</h3>
       <div class="insp-actions">
-        <button type="button" class="btn-primary" id="btn-insp-play">预览播放</button>
-        <button type="button" class="btn-ghost" id="btn-insp-open">本机打开</button>
-        <button type="button" class="btn-ghost" id="btn-insp-reveal">定位文件</button>
+        <button type="button" class="btn-primary" id="btn-insp-play">${escapeHtml(t("previewPlay"))}</button>
+        <button type="button" class="btn-ghost" id="btn-insp-open">${escapeHtml(t("openSystem"))}</button>
+        <button type="button" class="btn-ghost" id="btn-insp-reveal">${escapeHtml(t("revealFile"))}</button>
       </div>
       <div>
-        <div class="insp-section-title">文件属性</div>
+        <div class="insp-section-title">${escapeHtml(t("fileProps"))}</div>
         <div class="insp-kv">
-          <span class="insp-k">ID</span><span class="insp-v mono">#${f.id}</span>
-          <span class="insp-k">分辨率</span><span class="insp-v">${f.width && f.height ? `${f.width}×${f.height}` : "-"}</span>
-          <span class="insp-k">时长</span><span class="insp-v">${formatDuration(f.duration_sec)}</span>
-          <span class="insp-k">大小</span><span class="insp-v">${formatSize(f.size)}</span>
-          <span class="insp-k">编码</span><span class="insp-v">${escapeHtml([f.video_codec, f.audio_codec].filter(Boolean).join(" / ") || "-")}</span>
-          <span class="insp-k">MD5</span><span class="insp-v mono">${escapeHtml(f.md5 || "未计算")}</span>
-          <span class="insp-k">路径</span><span class="insp-v">${escapeHtml(f.rel_path)}</span>
+          <span class="insp-k">${escapeHtml(t("propId"))}</span><span class="insp-v mono">#${f.id}</span>
+          <span class="insp-k">${escapeHtml(t("propResolution"))}</span><span class="insp-v">${f.width && f.height ? `${f.width}×${f.height}` : "-"}</span>
+          <span class="insp-k">${escapeHtml(t("propDuration"))}</span><span class="insp-v">${formatDuration(f.duration_sec)}</span>
+          <span class="insp-k">${escapeHtml(t("propSize"))}</span><span class="insp-v">${formatSize(f.size)}</span>
+          <span class="insp-k">${escapeHtml(t("propCodec"))}</span><span class="insp-v">${escapeHtml([f.video_codec, f.audio_codec].filter(Boolean).join(" / ") || "-")}</span>
+          <span class="insp-k">${escapeHtml(t("propMd5"))}</span><span class="insp-v mono">${escapeHtml(f.md5 || t("propMd5Uncomputed"))}</span>
+          <span class="insp-k">${escapeHtml(t("propPath"))}</span><span class="insp-v">${escapeHtml(f.rel_path)}</span>
         </div>
       </div>
       <div>
-        <div class="insp-section-title">多维标签</div>
+        <div class="insp-section-title">${escapeHtml(t("fileTagsTitle"))}</div>
         <div class="tag-edit-list">${tagPills}</div>
         <div class="tag-input-row">
           <input
@@ -640,11 +670,11 @@ function renderInspector() {
             id="input-file-tag"
             class="text-input"
             list="tag-suggestions"
-            placeholder="维度:标签，如 题材:古装 演员:A"
+            placeholder="${escapeHtml(t("fileTagPlaceholder"))}"
           />
-          <button type="button" class="btn-ghost" id="btn-add-file-tag">添加</button>
+          <button type="button" class="btn-ghost" id="btn-add-file-tag">${escapeHtml(t("addBtn"))}</button>
         </div>
-        <div class="insp-hint">支持空格或逗号分隔一次添加多个，回车提交。</div>
+        <div class="insp-hint">${escapeHtml(t("fileTagHint"))}</div>
       </div>
     `;
 
@@ -678,36 +708,35 @@ function renderInspector() {
     return;
   }
 
-  // 若处于文件夹内，展示当前文件夹属性（剧集开关 + 文件夹统一标签）
   const folder = state.browseData?.current_folder;
   if (folder) {
     const tagPills = folder.tags.length
       ? folder.tags
           .map(
-            (t) => `
-          <span class="tag-removable ${t.inherited ? "inherited" : ""}">
-            <span>${escapeHtml(t.full)}</span>
-            ${t.inherited ? `<span style="font-size:10px;">继承</span>` : `<button type="button" data-rm-folder-tag="${t.id}">&times;</button>`}
+            (tag) => `
+          <span class="tag-removable ${tag.inherited ? "inherited" : ""}">
+            <span>${escapeHtml(tag.full)}</span>
+            ${tag.inherited ? `<span style="font-size:10px;">${escapeHtml(t("inheritedBadge"))}</span>` : `<button type="button" data-rm-folder-tag="${tag.id}">&times;</button>`}
           </span>
         `
           )
           .join("")
-      : `<span class="muted" style="font-size:12px;">暂无文件夹标签</span>`;
+      : `<span class="muted" style="font-size:12px;">${escapeHtml(t("noFolderTags"))}</span>`;
 
     insp.innerHTML = `
       <h3 class="insp-title">📁 ${escapeHtml(folder.name)}</h3>
       <div class="insp-actions">
-        <button type="button" class="btn-ghost" id="btn-folder-reveal">在资源管理器中打开</button>
+        <button type="button" class="btn-ghost" id="btn-folder-reveal">${escapeHtml(t("revealFolder"))}</button>
       </div>
       <div>
-        <div class="insp-section-title">剧集模式</div>
+        <div class="insp-section-title">${escapeHtml(t("seriesModeTitle"))}</div>
         <label class="toggle-inline">
           <input type="checkbox" id="chk-folder-series" ${folder.is_series ? "checked" : ""} />
-          <span>将此目录标记为剧集（全局视图折叠为合集）</span>
+          <span>${escapeHtml(t("seriesModeCheckbox"))}</span>
         </label>
       </div>
       <div>
-        <div class="insp-section-title">文件夹统一标签（子文件自动继承）</div>
+        <div class="insp-section-title">${escapeHtml(t("folderTagsTitle"))}</div>
         <div class="tag-edit-list">${tagPills}</div>
         <div class="tag-input-row">
           <input
@@ -715,11 +744,11 @@ function renderInspector() {
             id="input-folder-tag"
             class="text-input"
             list="tag-suggestions"
-            placeholder="例如 题材:科幻 演员:A"
+            placeholder="${escapeHtml(t("folderTagPlaceholder"))}"
           />
-          <button type="button" class="btn-ghost" id="btn-add-folder-tag">添加</button>
+          <button type="button" class="btn-ghost" id="btn-add-folder-tag">${escapeHtml(t("addBtn"))}</button>
         </div>
-        <div class="insp-hint">给剧集文件夹打标签后，里面第 1~10 集会自动继承，无需重复打标。</div>
+        <div class="insp-hint">${escapeHtml(t("folderTagHint"))}</div>
       </div>
     `;
 
@@ -757,7 +786,7 @@ function renderInspector() {
     return;
   }
 
-  insp.innerHTML = `<div class="inspector-empty">选中任意文件或进入文件夹以查看属性与编辑标签</div>`;
+  insp.innerHTML = `<div class="inspector-empty">${escapeHtml(t("inspectorEmpty"))}</div>`;
 }
 
 function splitTagInput(raw) {
@@ -767,14 +796,72 @@ function splitTagInput(raw) {
     .filter(Boolean);
 }
 
-// --- 交互动作 ---
+// --- Settings modal ---
+
+function syncLanguageSelect() {
+  const sel = $("select-language");
+  if (!sel) return;
+  if (!sel.options.length) {
+    sel.innerHTML = LANGUAGES.map(
+      (l) => `<option value="${l.code}">${escapeHtml(l.label)}</option>`
+    ).join("");
+  }
+  sel.value = getLang();
+}
+
+function renderSettingsRoots() {
+  const box = $("settings-roots-list");
+  if (!box) return;
+  if (!state.roots.length) {
+    box.innerHTML = `<div class="muted" style="font-size:12px;">${escapeHtml(t("settingsNoRoots"))}</div>`;
+    return;
+  }
+  box.innerHTML = state.roots
+    .map(
+      (r) => `
+      <div class="root-item">
+        <div class="root-item-info">
+          <div class="root-item-name">${escapeHtml(r.name)} <span class="muted-count">(${r.file_count})</span></div>
+          <div class="root-item-path" title="${escapeHtml(r.path)}">${escapeHtml(r.path)}</div>
+        </div>
+        <button type="button" class="btn-ghost" data-remove-root="${r.id}" data-root-name="${escapeHtml(r.name)}" style="height:26px;padding:0 10px;font-size:12px;">${escapeHtml(t("settingsRemoveRoot"))}</button>
+      </div>
+    `
+    )
+    .join("");
+
+  box.querySelectorAll("[data-remove-root]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.removeRoot;
+      const name = btn.dataset.rootName;
+      if (!confirm(t("settingsRemoveConfirm", { name }))) return;
+      await api(`/api/roots/${id}`, { method: "DELETE" });
+      state.folderId = null;
+      state.mode = "all";
+      state.selectedFileId = null;
+      state.selectedFile = null;
+      await refreshAll();
+    });
+  });
+}
+
+function openSettingsModal() {
+  syncLanguageSelect();
+  renderSettingsRoots();
+  $("modal-settings").classList.remove("hidden");
+}
+
+function closeSettingsModal() {
+  $("modal-settings").classList.add("hidden");
+}
+
+// --- Navigation & filter actions ---
 
 function enterFolder(folderId) {
   state.mode = "folder";
   state.folderId = folderId;
   state.selectedFileId = null;
   state.selectedFile = null;
-  // 展开该文件夹的祖先链
   let cur = state.folders.find((f) => f.id === folderId);
   while (cur && cur.parent_id != null) {
     state.expandedFolders.add(cur.parent_id);
@@ -794,9 +881,9 @@ function selectFile(fileId) {
 }
 
 function toggleTagInclude(full) {
-  state.tagsExclude = state.tagsExclude.filter((t) => t !== full);
+  state.tagsExclude = state.tagsExclude.filter((tag) => tag !== full);
   if (state.tagsAll.includes(full)) {
-    state.tagsAll = state.tagsAll.filter((t) => t !== full);
+    state.tagsAll = state.tagsAll.filter((tag) => tag !== full);
   } else {
     state.tagsAll.push(full);
   }
@@ -805,9 +892,9 @@ function toggleTagInclude(full) {
 }
 
 function toggleTagExclude(full) {
-  state.tagsAll = state.tagsAll.filter((t) => t !== full);
+  state.tagsAll = state.tagsAll.filter((tag) => tag !== full);
   if (state.tagsExclude.includes(full)) {
-    state.tagsExclude = state.tagsExclude.filter((t) => t !== full);
+    state.tagsExclude = state.tagsExclude.filter((tag) => tag !== full);
   } else {
     state.tagsExclude.push(full);
   }
@@ -825,7 +912,7 @@ function clearAllFilters() {
   refreshContent();
 }
 
-// --- 扫描弹窗 ---
+// --- Scan modal ---
 
 function openScanModal() {
   $("scan-modal-msg").textContent = "";
@@ -840,12 +927,12 @@ function closeScanModal() {
 async function runScanFromModal() {
   const path = $("input-scan-path").value.trim();
   if (!path) {
-    $("scan-modal-msg").textContent = "请先输入目录路径";
+    $("scan-modal-msg").textContent = t("scanPathRequired");
     return;
   }
   const btn = $("btn-confirm-scan");
   btn.disabled = true;
-  btn.textContent = "扫描中…";
+  btn.textContent = t("scanning");
   $("scan-modal-msg").textContent = "";
   try {
     const reports = await api("/api/roots/scan", {
@@ -861,17 +948,23 @@ async function runScanFromModal() {
     await refreshAll();
     const r = reports[0];
     if (r) {
-      setStatus(`扫描完成：新增 ${r.added}，移动认回 ${r.relocated}，未变动 ${r.unchanged}`);
+      setStatus(
+        t("statusScanDone", {
+          added: r.added,
+          relocated: r.relocated,
+          unchanged: r.unchanged,
+        })
+      );
     }
   } catch (err) {
     $("scan-modal-msg").textContent = err.message;
   } finally {
     btn.disabled = false;
-    btn.textContent = "开始扫描";
+    btn.textContent = t("startScan");
   }
 }
 
-// --- 播放弹窗 ---
+// --- Player modal ---
 
 function openPlayerModal(fileId) {
   const file = state.browseData?.files.find((f) => f.id === fileId);
@@ -896,7 +989,7 @@ function closePlayerModal() {
   state.playingFileId = null;
 }
 
-// --- 事件绑定与初始化 ---
+// --- Event wiring & bootstrap ---
 
 function initEvents() {
   $("btn-home").addEventListener("click", () => {
@@ -957,13 +1050,35 @@ function initEvents() {
   $("input-scan-path").addEventListener("keydown", (e) => {
     if (e.key === "Enter") runScanFromModal();
   });
+  $("modal-scan").addEventListener("click", (e) => {
+    if (e.target === $("modal-scan")) closeScanModal();
+  });
+
+  $("btn-settings").addEventListener("click", openSettingsModal);
+  $("btn-close-settings").addEventListener("click", closeSettingsModal);
+  $("btn-done-settings").addEventListener("click", closeSettingsModal);
+  $("modal-settings").addEventListener("click", (e) => {
+    if (e.target === $("modal-settings")) closeSettingsModal();
+  });
+
+  $("select-language").addEventListener("change", async (e) => {
+    const lang = e.target.value;
+    setLang(lang);
+    rerenderDynamicViews();
+    try {
+      await api("/api/settings", {
+        method: "PUT",
+        body: JSON.stringify({ language: lang }),
+      });
+    } catch {}
+  });
 
   $("btn-rescan").addEventListener("click", async () => {
     if (!state.folders.length) {
       openScanModal();
       return;
     }
-    setStatus("正在增量重扫全部目录…");
+    setStatus(t("statusRescanning"));
     try {
       const reports = await api("/api/roots/scan", {
         method: "POST",
@@ -972,9 +1087,9 @@ function initEvents() {
       await refreshAll();
       const added = reports.reduce((s, r) => s + r.added, 0);
       const relocated = reports.reduce((s, r) => s + r.relocated, 0);
-      setStatus(`重扫完成：新增 ${added}，移动认回 ${relocated}`);
+      setStatus(t("statusRescanDone", { added, relocated }));
     } catch (err) {
-      setStatus("重扫失败: " + err.message);
+      setStatus(t("statusRescanFailed", { err: err.message }));
     }
   });
 
@@ -992,9 +1107,14 @@ function initEvents() {
     if (e.key === "Escape") {
       closePlayerModal();
       closeScanModal();
+      closeSettingsModal();
     }
   });
 }
 
+applyStaticI18n();
+syncLanguageSelect();
 initEvents();
-refreshAll().catch((err) => setStatus("初始化失败: " + err.message));
+loadSettings()
+  .then(() => refreshAll())
+  .catch((err) => setStatus(t("statusInitFailed", { err: err.message })));

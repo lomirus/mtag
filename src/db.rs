@@ -12,22 +12,25 @@ pub fn now_ts() -> i64 {
         .unwrap_or(0)
 }
 
-/// 解析 "维度:标签名"（兼容全角冒号），无冒号默认归入 "标签" 维度
+/// Parse "dimension:name" (supports full-width colon), defaulting to "tag" dimension
 pub fn parse_tag_spec(raw: &str) -> Result<(String, String)> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(anyhow!("标签不能为空"));
+        return Err(anyhow!("Tag cannot be empty"));
     }
     let normalized = trimmed.replace('：', ":");
     if let Some((dim, name)) = normalized.split_once(':') {
         let dim = dim.trim();
         let name = name.trim();
         if dim.is_empty() || name.is_empty() {
-            return Err(anyhow!("无效的标签格式 '{}'，请使用 维度:标签名", raw));
+            return Err(anyhow!(
+                "Invalid tag format '{}', expected dimension:name",
+                raw
+            ));
         }
         Ok((dim.to_string(), name.to_string()))
     } else {
-        Ok(("标签".to_string(), trimmed.to_string()))
+        Ok(("tag".to_string(), trimmed.to_string()))
     }
 }
 
@@ -142,6 +145,19 @@ pub struct StatsSummary {
     pub untagged_count: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSettings {
+    pub language: String,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            language: "en".to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct UpsertFileInput {
     pub root_id: i64,
@@ -168,7 +184,7 @@ pub struct Database {
 impl Database {
     pub fn open(db_path: &Path) -> Result<Self> {
         let conn = Connection::open(db_path)
-            .with_context(|| format!("打开 SQLite 数据库失败: {}", db_path.display()))?;
+            .with_context(|| format!("Failed to open SQLite database: {}", db_path.display()))?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA foreign_keys = ON;
@@ -244,12 +260,50 @@ impl Database {
                 PRIMARY KEY(folder_id, tag_id)
             );
 
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_folders_parent ON folders(parent_id);
             CREATE INDEX IF NOT EXISTS idx_files_folder ON files(folder_id);
             CREATE INDEX IF NOT EXISTS idx_files_md5 ON files(md5);
             CREATE INDEX IF NOT EXISTS idx_files_missing ON files(missing);",
         )?;
         Ok(())
+    }
+
+    pub fn get_settings(&self) -> Result<AppSettings> {
+        let mut settings = AppSettings::default();
+        if let Some(lang) = self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'language'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            if matches!(lang.as_str(), "en" | "zh-CN" | "zh-TW") {
+                settings.language = lang;
+            }
+        }
+        Ok(settings)
+    }
+
+    pub fn update_settings(&self, settings: &AppSettings) -> Result<AppSettings> {
+        if !matches!(settings.language.as_str(), "en" | "zh-CN" | "zh-TW") {
+            return Err(anyhow!(
+                "Unsupported language '{}'. Allowed: en, zh-CN, zh-TW",
+                settings.language
+            ));
+        }
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('language', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![settings.language],
+        )?;
+        self.get_settings()
     }
 
     pub fn add_or_get_root(&self, abs_path: &str, name: Option<&str>) -> Result<RootEntry> {
@@ -397,7 +451,7 @@ impl Database {
             params![if is_series { 1 } else { 0 }, folder_id],
         )?;
         if updated == 0 {
-            return Err(anyhow!("未找到文件夹 ID {}", folder_id));
+            return Err(anyhow!("Folder ID {} not found", folder_id));
         }
         Ok(())
     }
@@ -608,7 +662,7 @@ impl Database {
             .query_row("SELECT id FROM files WHERE id = ?1", params![file_id], |r| r.get(0))
             .optional()?;
         if exists.is_none() {
-            return Err(anyhow!("未找到文件 ID {}", file_id));
+            return Err(anyhow!("File ID {} not found", file_id));
         }
 
         let ts = now_ts();
@@ -663,7 +717,7 @@ impl Database {
             )
             .optional()?;
         if exists.is_none() {
-            return Err(anyhow!("未找到文件夹 ID {}", folder_id));
+            return Err(anyhow!("Folder ID {} not found", folder_id));
         }
 
         let ts = now_ts();
