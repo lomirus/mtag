@@ -451,4 +451,8 @@ export function applyStaticI18n() {
   document.querySelectorAll("[data-i18n-title]").forEach((el) => {
     el.title = t(el.dataset.i18nTitle);
   });
+  document.querySelectorAll("[data-i18n-tooltip]").forEach((el) => {
+    el.dataset.tooltip = t(el.dataset.i18nTooltip);
+    el.setAttribute("aria-label", t(el.dataset.i18nTooltip));
+  });
 }

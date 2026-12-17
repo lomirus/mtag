@@ -1388,6 +1388,11 @@ function updateScanBanner(st) {
   const textEl = $("scan-banner-text");
   const fillEl = $("scan-progress-fill");
   const cancelBtn = $("btn-cancel-running-scan");
+  const rescanBtn = $("btn-rescan");
+
+  if (rescanBtn) {
+    rescanBtn.classList.toggle("spinning", Boolean(st.running));
+  }
 
   if (!st.running) {
     banner.classList.add("hidden");
