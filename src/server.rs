@@ -324,9 +324,24 @@ fn list_os_dirs(target: &str) -> Result<DirBrowseResponse> {
     })
 }
 
-async fn api_stats(State(state): State<AppState>) -> Response {
+fn parse_root_id_query(raw_q: Option<&str>) -> Option<i64> {
+    let q = raw_q?;
+    for pair in q.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if percent_decode(k) == "root_id" {
+                if let Ok(id) = percent_decode(v).trim().parse::<i64>() {
+                    return Some(id);
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn api_stats(State(state): State<AppState>, RawQuery(raw_q): RawQuery) -> Response {
+    let root_id = parse_root_id_query(raw_q.as_deref());
     let db = state.db.lock().unwrap();
-    match db.stats() {
+    match db.stats(root_id) {
         Ok(s) => Json(s).into_response(),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
@@ -378,23 +393,29 @@ async fn api_scan_root(State(state): State<AppState>, Json(req): Json<ScanReques
         generate_thumbs: req.generate_thumbs,
     };
 
-    let targets: Vec<PathBuf> = {
+    let (targets, started_root_id): (Vec<PathBuf>, Option<i64>) = {
         let db = state.db.lock().unwrap();
         if let Some(p) = req.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let pb = PathBuf::from(p);
             if !pb.is_dir() {
                 return err_response(StatusCode::BAD_REQUEST, format!("Directory does not exist: {}", p));
             }
-            vec![pb]
+            let abs = crate::config::normalize_abs_path(&pb)
+                .unwrap_or_else(|_| pb.to_string_lossy().to_string());
+            let rid = match db.add_or_get_root(&abs, None) {
+                Ok(root) => Some(root.id),
+                Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+            };
+            (vec![pb], rid)
         } else if let Some(rid) = req.root_id {
             match db.get_root(rid) {
-                Ok(Some(r)) => vec![PathBuf::from(r.path)],
+                Ok(Some(r)) => (vec![PathBuf::from(r.path)], Some(rid)),
                 Ok(None) => return err_response(StatusCode::NOT_FOUND, "Root directory not found"),
                 Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
             }
         } else {
             match db.list_roots() {
-                Ok(roots) => roots.into_iter().map(|r| PathBuf::from(r.path)).collect(),
+                Ok(roots) => (roots.into_iter().map(|r| PathBuf::from(r.path)).collect(), None),
                 Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
             }
         }
@@ -409,6 +430,7 @@ async fn api_scan_root(State(state): State<AppState>, Json(req): Json<ScanReques
         let mut st = state.scan_status.lock().unwrap();
         *st = ScanStatus {
             running: true,
+            root_id: started_root_id,
             ..Default::default()
         };
         st.clone()
@@ -468,9 +490,10 @@ async fn api_delete_root(State(state): State<AppState>, AxumPath(id): AxumPath<i
     }
 }
 
-async fn api_list_folders(State(state): State<AppState>) -> Response {
+async fn api_list_folders(State(state): State<AppState>, RawQuery(raw_q): RawQuery) -> Response {
+    let root_id = parse_root_id_query(raw_q.as_deref());
     let db = state.db.lock().unwrap();
-    match db.list_folder_tree() {
+    match db.list_folder_tree(root_id) {
         Ok(tree) => Json(tree).into_response(),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
@@ -542,9 +565,10 @@ async fn api_remove_folder_tag(
     }
 }
 
-async fn api_list_tags(State(state): State<AppState>) -> Response {
+async fn api_list_tags(State(state): State<AppState>, RawQuery(raw_q): RawQuery) -> Response {
+    let root_id = parse_root_id_query(raw_q.as_deref());
     let db = state.db.lock().unwrap();
-    match db.list_tags_with_counts() {
+    match db.list_tags_with_counts(root_id) {
         Ok(list) => Json(list).into_response(),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
     }

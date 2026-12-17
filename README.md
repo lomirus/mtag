@@ -8,6 +8,7 @@
 
 - **100% Read-Only on Source Files**: Never modifies a single byte of your original video/audio files (preserving MD5/SHA256 checksums) and never writes sidecar files into your media folders.
 - **Standalone File System**: Your original directory structure remains completely intact and directly browsable in your OS file manager without `mtag`.
+- **Per-Directory Isolated Libraries**: Each mounted root directory acts as an independent space with its own tag vocabulary, counts, folder tree, and search—so a video folder and a music folder never pollute each other's tags.
 - **Folder Tree + Multi-Dimensional Tags Together**: Browse series folders (e.g., `Westworld/S01E01..S01E10`) like a classic file explorer with series collapsing and inherited folder tags, while filtering across all directories by any unordered combination of attributes (`genre:scifi`, `actor:A`, `actor:B`, etc.).
 - **AI & Automation Friendly**: Complete CLI (all commands support `--json`) and local REST API, with tag provenance tracking (`manual` vs `ai`) so automated runs never overwrite manual edits.
 - **Multi-Language Web UI**: Supports English (default), Simplified Chinese (`简体中文`), and Traditional Chinese (`繁體中文`) in Settings.
@@ -32,11 +33,13 @@ mtag serve --open
 Run `mtag --help` or `mtag <command> --help` for full examples and JSON schemas.
 
 ```bash
-# List folder tree with series flags & tags as JSON
-mtag --json folders
+# List mounted roots and scope queries to one root (--root accepts ID, name, or path)
+mtag --json roots
+mtag --json folders --root 1
+mtag --json tags --root 1
 
 # List untagged files as JSON for AI workflows
-mtag --json list --untagged --limit 20
+mtag --json list --root 1 --untagged --limit 20
 
 # Combine arbitrary multi-dimensional tags (order-independent)
 mtag list --tag genre:historical --tag actor:A --exclude orientation:landscape

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 const MAIN_AFTER_LONG_HELP: &str = "\
 CONCEPTS & RULES:
   - Read-only guarantee: mtag NEVER modifies source media files or writes sidecars into media folders.
+  - Per-root libraries: Each mounted root directory acts as an independent library with its own isolated tags and views. Pass `--root <ID|NAME|PATH>` to scope CLI queries to one root.
   - Tag format: `dimension:name` (e.g. `genre:scifi`, `actor:Alice`). If no colon is given, dimension defaults to `tag`.
   - Tag inheritance: Tags attached to a folder are automatically inherited by all files inside (and nested subfolders).
   - Provenance protection: Tags with `--source manual` are never overwritten by `--source ai`.
@@ -11,9 +12,10 @@ CONCEPTS & RULES:
 
 TYPICAL AI / AUTOMATION WORKFLOW:
   1. Scan directory:     mtag scan /path/to/videos
-  2. Inspect folders:    mtag --json folders
-  3. Find untagged:      mtag --json list --untagged --limit 50
-  4. Bulk apply tags:    mtag batch --file updates.json
+  2. List roots:         mtag --json roots
+  3. Inspect folders:    mtag --json folders --root 1
+  4. Find untagged:      mtag --json list --root 1 --untagged --limit 50
+  5. Bulk apply tags:    mtag batch --file updates.json
   Run `mtag <subcommand> --help` for exact JSON schemas and examples.";
 
 const LIST_AFTER_LONG_HELP: &str = "\
@@ -143,7 +145,11 @@ pub enum Commands {
 
     /// List all folders in the library tree (with series flags, counts, and tags)
     #[command(after_long_help = FOLDERS_AFTER_LONG_HELP)]
-    Folders,
+    Folders {
+        /// Scope to a single mounted root (numeric ID, root name, or path)
+        #[arg(long)]
+        root: Option<String>,
+    },
 
     /// Apply batch file/folder tag and series updates from JSON (stdin or --file) in one transaction
     #[command(after_long_help = BATCH_AFTER_LONG_HELP)]
@@ -156,6 +162,9 @@ pub enum Commands {
     /// Query files using multi-dimensional tags (order-independent)
     #[command(after_long_help = LIST_AFTER_LONG_HELP)]
     List {
+        /// Scope to a single mounted root (numeric ID, root name, or path)
+        #[arg(long)]
+        root: Option<String>,
         /// Filter by filename, path, or tag keyword
         #[arg(short, long)]
         query: Option<String>,
@@ -215,8 +224,16 @@ pub enum Commands {
     },
 
     /// List all dimensions and tags with file counts
-    Tags,
+    Tags {
+        /// Scope to a single mounted root (numeric ID, root name, or path)
+        #[arg(long)]
+        root: Option<String>,
+    },
 
     /// Show library overview statistics
-    Stats,
+    Stats {
+        /// Scope to a single mounted root (numeric ID, root name, or path)
+        #[arg(long)]
+        root: Option<String>,
+    },
 }

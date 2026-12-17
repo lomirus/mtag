@@ -2,6 +2,7 @@ import { LANGUAGES, applyStaticI18n, getLang, setLang, t } from "/i18n.js";
 
 const state = {
   mode: "all", // all | untagged | folder
+  rootId: null,
   folderId: null,
   query: "",
   tagsAll: [],
@@ -107,6 +108,9 @@ function hasActiveFilters() {
 
 function buildUrlFromState() {
   const params = new URLSearchParams();
+  if (state.rootId != null && state.roots.length > 1) {
+    params.set("root", String(state.rootId));
+  }
   if (state.folderId != null) params.set("folder", String(state.folderId));
   if (state.mode === "untagged") params.set("mode", "untagged");
   if (state.query.trim()) params.set("q", state.query.trim());
@@ -171,6 +175,13 @@ function syncUrl({ replace = false, leavingFolderId = null } = {}) {
 
 function applyStateFromUrl() {
   const params = new URLSearchParams(window.location.search);
+  const rRaw = params.get("root");
+  if (rRaw !== null && rRaw !== "" && !Number.isNaN(Number(rRaw))) {
+    state.rootId = Number(rRaw);
+  } else if (state.roots.length > 0 && state.rootId == null) {
+    state.rootId = state.roots[0].id;
+  }
+
   const fRaw = params.get("folder");
   const fid = fRaw !== null && fRaw !== "" && !Number.isNaN(Number(fRaw)) ? Number(fRaw) : null;
   state.folderId = fid;
@@ -227,21 +238,85 @@ async function saveSettingsToServer() {
   } catch {}
 }
 
+function saveActiveRootPref(rootId) {
+  try {
+    if (rootId != null) {
+      localStorage.setItem("mtag_active_root", String(rootId));
+    } else {
+      localStorage.removeItem("mtag_active_root");
+    }
+  } catch {}
+}
+
+function resolveActiveRoot(roots) {
+  if (!roots.length) return null;
+  if (state.rootId != null && roots.some((r) => r.id === state.rootId)) {
+    return state.rootId;
+  }
+  try {
+    const saved = Number(localStorage.getItem("mtag_active_root"));
+    if (saved && roots.some((r) => r.id === saved)) {
+      return saved;
+    }
+  } catch {}
+  return roots[0].id;
+}
+
 async function refreshMeta() {
-  const [stats, roots, folders, tags] = await Promise.all([
-    api("/api/stats"),
-    api("/api/roots"),
-    api("/api/folders"),
-    api("/api/tags"),
+  const roots = await api("/api/roots");
+  state.roots = roots;
+
+  // If landed directly on a ?folder=<id> link without ?root=, infer its owning root
+  if (state.rootId == null && state.folderId != null && roots.length > 0) {
+    const allFolders = await api("/api/folders");
+    const targetFolder = allFolders.find((f) => f.id === state.folderId);
+    if (targetFolder) {
+      state.rootId = targetFolder.root_id;
+    }
+  }
+
+  const resolvedRootId = resolveActiveRoot(roots);
+  const rootChanged = resolvedRootId !== state.rootId;
+  state.rootId = resolvedRootId;
+  saveActiveRootPref(state.rootId);
+
+  if (state.rootId == null) {
+    state.stats = { root_count: 0, folder_count: 0, file_count: 0, untagged_count: 0 };
+    state.folders = [];
+    state.tags = [];
+    $("stat-all").textContent = "0";
+    $("stat-untagged").textContent = "0";
+    renderRootSwitcher();
+    renderFolderTree();
+    renderTagFacets();
+    renderTagSuggestions();
+    renderSettingsRoots();
+    return;
+  }
+
+  const rootQ = `?root_id=${encodeURIComponent(state.rootId)}`;
+  const [stats, folders, tags] = await Promise.all([
+    api(`/api/stats${rootQ}`),
+    api(`/api/folders${rootQ}`),
+    api(`/api/tags${rootQ}`),
   ]);
   state.stats = stats;
-  state.roots = roots;
   state.folders = folders;
   state.tags = tags;
+
+  if (state.folderId != null && !folders.some((f) => f.id === state.folderId)) {
+    state.folderId = null;
+    if (state.mode === "folder") state.mode = "all";
+  }
+
+  if (rootChanged) {
+    syncUrl({ replace: true });
+  }
 
   $("stat-all").textContent = stats.file_count;
   $("stat-untagged").textContent = stats.untagged_count;
 
+  renderRootSwitcher();
   renderFolderTree();
   renderTagFacets();
   renderTagSuggestions();
@@ -266,6 +341,9 @@ async function refreshContent() {
   const reqId = ++state.browseReqId;
 
   const params = new URLSearchParams();
+  if (state.rootId != null) {
+    params.set("root_id", String(state.rootId));
+  }
   if (state.folderId != null) {
     params.set("folder_id", String(state.folderId));
     params.set("recursive", hasActiveFilters() ? "1" : "0");
@@ -357,6 +435,7 @@ async function refreshContent() {
 }
 
 function rerenderDynamicViews() {
+  renderRootSwitcher();
   renderQuickViews();
   renderFolderTree();
   renderTagFacets();
@@ -383,6 +462,51 @@ async function refreshAll() {
 }
 
 // --- Left sidebar ---
+
+function renderRootSwitcher() {
+  const section = $("root-switcher-section");
+  const select = $("select-root");
+  if (!section || !select) return;
+
+  if (state.roots.length <= 1) {
+    section.classList.add("hidden");
+    return;
+  }
+
+  section.classList.remove("hidden");
+  select.innerHTML = state.roots
+    .map(
+      (r) =>
+        `<option value="${r.id}" title="${escapeHtml(r.path)}">${escapeHtml(r.name)} (${r.file_count})</option>`
+    )
+    .join("");
+  if (state.rootId != null) {
+    select.value = String(state.rootId);
+  }
+}
+
+async function switchRoot(newRootId, { pushHistory = true } = {}) {
+  const targetId = Number(newRootId);
+  if (!targetId || targetId === state.rootId) return;
+  if (!state.roots.some((r) => r.id === targetId)) return;
+
+  state.rootId = targetId;
+  saveActiveRootPref(targetId);
+
+  state.mode = "all";
+  state.folderId = null;
+  state.query = "";
+  $("search-input").value = "";
+  state.tagsAll = [];
+  state.tagsExclude = [];
+  state.selectedFileId = null;
+  state.selectedFile = null;
+  state.selectedFolderId = null;
+  state.expandedFolders.clear();
+
+  syncUrl({ replace: !pushHistory });
+  await refreshAll();
+}
 
 function renderQuickViews() {
   document.querySelectorAll("#quick-views .nav-item").forEach((btn) => {
@@ -608,7 +732,7 @@ function renderContentArea() {
   const data = state.browseData;
   if (!data) return;
 
-  if (!state.folders.length) {
+  if (!state.roots.length) {
     area.innerHTML = `
       <div class="empty-state">
         <h3>${escapeHtml(t("emptyNoDirsTitle"))}</h3>
@@ -1152,29 +1276,56 @@ function renderSettingsRoots() {
     return;
   }
   box.innerHTML = state.roots
-    .map(
-      (r) => `
-      <div class="root-item">
+    .map((r) => {
+      const isCurrent = r.id === state.rootId;
+      return `
+      <div class="root-item ${isCurrent ? "active" : ""}" data-select-root="${r.id}">
         <div class="root-item-info">
-          <div class="root-item-name">${escapeHtml(r.name)} <span class="muted-count">(${r.file_count})</span></div>
+          <div class="root-item-name">
+            ${escapeHtml(r.name)}
+            <span class="muted-count">(${r.file_count})</span>
+            ${isCurrent && state.roots.length > 1 ? `<span class="root-active-badge">${escapeHtml(t("settingsRootCurrent"))}</span>` : ""}
+          </div>
           <div class="root-item-path" title="${escapeHtml(r.path)}">${escapeHtml(r.path)}</div>
         </div>
         <button type="button" class="btn-ghost" data-remove-root="${r.id}" data-root-name="${escapeHtml(r.name)}" style="height:26px;padding:0 10px;font-size:12px;">${escapeHtml(t("settingsRemoveRoot"))}</button>
       </div>
-    `
-    )
+    `;
+    })
     .join("");
 
+  box.querySelectorAll("[data-select-root]").forEach((row) => {
+    row.addEventListener("click", async (e) => {
+      if (e.target.closest("[data-remove-root]")) return;
+      const rid = Number(row.dataset.selectRoot);
+      if (rid !== state.rootId) {
+        await switchRoot(rid);
+      }
+      closeSettingsModal();
+    });
+  });
+
   box.querySelectorAll("[data-remove-root]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const id = btn.dataset.removeRoot;
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const id = Number(btn.dataset.removeRoot);
       const name = btn.dataset.rootName;
       if (!confirm(t("settingsRemoveConfirm", { name }))) return;
       await api(`/api/roots/${id}`, { method: "DELETE" });
-      state.folderId = null;
-      state.mode = "all";
-      state.selectedFileId = null;
-      state.selectedFile = null;
+      if (state.rootId === id) {
+        state.rootId = null;
+        saveActiveRootPref(null);
+        state.folderId = null;
+        state.mode = "all";
+        state.query = "";
+        $("search-input").value = "";
+        state.tagsAll = [];
+        state.tagsExclude = [];
+        state.selectedFileId = null;
+        state.selectedFile = null;
+        state.selectedFolderId = null;
+        state.expandedFolders.clear();
+      }
       syncUrl({ replace: true });
       await refreshAll();
     });
@@ -1375,7 +1526,7 @@ async function runScanFromModal() {
   btn.disabled = true;
   $("scan-modal-msg").textContent = "";
   try {
-    await api("/api/roots/scan", {
+    const st = await api("/api/roots/scan", {
       method: "POST",
       body: JSON.stringify({
         path,
@@ -1385,6 +1536,22 @@ async function runScanFromModal() {
     });
     closeScanModal();
     $("input-scan-path").value = "";
+    if (st && st.root_id != null && st.root_id !== state.rootId) {
+      state.rootId = st.root_id;
+      saveActiveRootPref(st.root_id);
+      state.mode = "all";
+      state.folderId = null;
+      state.query = "";
+      $("search-input").value = "";
+      state.tagsAll = [];
+      state.tagsExclude = [];
+      state.selectedFileId = null;
+      state.selectedFile = null;
+      state.selectedFolderId = null;
+      state.expandedFolders.clear();
+      syncUrl();
+      await refreshAll();
+    }
     startScanPolling();
   } catch (err) {
     $("scan-modal-msg").textContent = err.message;
@@ -1615,6 +1782,10 @@ function initPaneResizers() {
 // --- Event wiring & bootstrap ---
 
 function initEvents() {
+  $("select-root").addEventListener("change", (e) => {
+    switchRoot(Number(e.target.value));
+  });
+
   $("btn-home").addEventListener("click", () => {
     state.folderId = null;
     state.mode = "all";
@@ -1676,14 +1847,19 @@ function initEvents() {
     { passive: true }
   );
 
-  window.addEventListener("popstate", (e) => {
+  window.addEventListener("popstate", async (e) => {
     const targetKey = e.state && e.state.navKey ? e.state.navKey : "nav_0";
     state.navKey = targetKey;
     state.pendingScrollTop = state.scrollMemory.get(targetKey) ?? 0;
     state.pendingSelection = state.selectionMemory.get(targetKey) ?? null;
+    const prevRootId = state.rootId;
     applyStateFromUrl();
-    syncFolderTreeActive();
-    syncTagFacetClasses();
+    if (state.rootId !== prevRootId) {
+      await refreshMeta();
+    } else {
+      syncFolderTreeActive();
+      syncTagFacetClasses();
+    }
     refreshContent();
   });
 
@@ -1732,7 +1908,7 @@ function initEvents() {
   $("btn-cancel-running-scan").addEventListener("click", cancelRunningScan);
 
   $("btn-rescan").addEventListener("click", async () => {
-    if (!state.folders.length) {
+    if (!state.roots.length || state.rootId == null) {
       openScanModal();
       return;
     }
@@ -1740,7 +1916,11 @@ function initEvents() {
     try {
       await api("/api/roots/scan", {
         method: "POST",
-        body: JSON.stringify({ compute_md5: false, generate_thumbs: false }),
+        body: JSON.stringify({
+          root_id: state.rootId,
+          compute_md5: false,
+          generate_thumbs: false,
+        }),
       });
       startScanPolling();
     } catch (err) {

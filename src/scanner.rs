@@ -44,6 +44,7 @@ pub struct ScanStatus {
     pub running: bool,
     pub cancelling: bool,
     pub cancelled: bool,
+    pub root_id: Option<i64>,
     pub total: usize,
     pub processed: usize,
     pub current_file: String,
@@ -81,6 +82,11 @@ pub fn scan_directory(
         let rfid = db.ensure_folder(root.id, None, "", &root.name)?;
         (root.id, rfid)
     };
+
+    if let Some(st_lock) = progress {
+        let mut st = st_lock.lock().unwrap();
+        st.root_id = Some(root_id);
+    }
 
     let mut folder_cache: HashMap<String, i64> = HashMap::new();
     folder_cache.insert(String::new(), root_folder_id);

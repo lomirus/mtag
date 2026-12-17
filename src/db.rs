@@ -497,6 +497,49 @@ impl Database {
         Ok(row)
     }
 
+    /// Resolve a CLI `--root` specifier by numeric ID, exact path, or root name
+    pub fn resolve_root_spec(&self, spec: &str) -> Result<i64> {
+        let trimmed = spec.trim();
+        if trimmed.is_empty() {
+            return Err(anyhow!("Root specifier cannot be empty"));
+        }
+        if let Ok(id) = trimmed.parse::<i64>() {
+            if self.get_root(id)?.is_some() {
+                return Ok(id);
+            }
+            return Err(anyhow!("Root ID {} not found", id));
+        }
+
+        let roots = self.list_roots()?;
+        let normalized_input = crate::config::normalize_abs_path(Path::new(trimmed)).ok();
+        for r in &roots {
+            if r.path.eq_ignore_ascii_case(trimmed) {
+                return Ok(r.id);
+            }
+            if let Some(ref norm) = normalized_input {
+                if r.path.eq_ignore_ascii_case(norm) {
+                    return Ok(r.id);
+                }
+            }
+        }
+
+        let name_matches: Vec<&RootEntry> = roots
+            .iter()
+            .filter(|r| r.name.eq_ignore_ascii_case(trimmed))
+            .collect();
+        match name_matches.len() {
+            1 => Ok(name_matches[0].id),
+            0 => Err(anyhow!(
+                "Root '{}' not found. Run `mtag roots` to list mounted roots.",
+                trimmed
+            )),
+            _ => Err(anyhow!(
+                "Multiple roots share the name '{}'. Please specify the numeric root ID from `mtag roots`.",
+                trimmed
+            )),
+        }
+    }
+
     pub fn ensure_folder(
         &self,
         root_id: i64,
@@ -690,7 +733,7 @@ impl Database {
         Ok(None)
     }
 
-    /// If an existing record with the same MD5 + size no longer exists at its old path, relocate it to preserve all tags
+    /// If an existing record in the same root with the same MD5 + size no longer exists at its old path, relocate it to preserve all tags
     pub fn try_relocate_by_md5(
         &self,
         md5: &str,
@@ -706,11 +749,11 @@ impl Database {
             "SELECT f.id, r.path, f.rel_path, f.missing
              FROM files f
              JOIN roots r ON r.id = f.root_id
-             WHERE f.md5 = ?1 AND f.size = ?2
+             WHERE f.md5 = ?1 AND f.size = ?2 AND f.root_id = ?3
              ORDER BY f.missing DESC",
         )?;
         let candidates: Vec<(i64, String, String, i64)> = stmt
-            .query_map(params![md5, size], |r| {
+            .query_map(params![md5, size, new_root_id], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1265,13 +1308,14 @@ impl Database {
         })
     }
 
-    pub fn list_folder_tree(&self) -> Result<Vec<FolderEntry>> {
+    pub fn list_folder_tree(&self, root_id: Option<i64>) -> Result<Vec<FolderEntry>> {
         let ctx = self.load_context()?;
         let agg = self.compute_folder_aggregates(&ctx)?;
 
         let mut list: Vec<FolderEntry> = ctx
             .folders_map
             .values()
+            .filter(|f| root_id.map_or(true, |rid| f.root_id == rid))
             .map(|f| {
                 let a = agg.get(&f.id);
                 FolderEntry {
@@ -1335,19 +1379,40 @@ impl Database {
         Ok(agg)
     }
 
-    pub fn list_tags_with_counts(&self) -> Result<Vec<TagSummary>> {
+    pub fn list_tags_with_counts(&self, root_id: Option<i64>) -> Result<Vec<TagSummary>> {
         let ctx = self.load_context()?;
         let mut counts: HashMap<i64, usize> = HashMap::new();
+        let mut used_in_root: HashSet<i64> = HashSet::new();
+
         {
             let mut stmt = self
                 .conn
-                .prepare("SELECT id, folder_id FROM files WHERE missing = 0")?;
-            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+                .prepare("SELECT id, root_id, folder_id FROM files WHERE missing = 0")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+            })?;
             for row in rows {
-                let (file_id, folder_id) = row?;
+                let (file_id, f_root_id, folder_id) = row?;
+                if let Some(rid) = root_id {
+                    if f_root_id != rid {
+                        continue;
+                    }
+                }
                 let eff = ctx.effective_tag_ids(file_id, folder_id);
                 for tid in eff {
                     *counts.entry(tid).or_default() += 1;
+                    used_in_root.insert(tid);
+                }
+            }
+        }
+
+        // Also include tags attached directly to folders in this root (e.g. an empty folder just tagged)
+        if let Some(rid) = root_id {
+            for (fid, own_tags) in &ctx.folder_own_tags {
+                if ctx.folders_map.get(fid).map(|f| f.root_id) == Some(rid) {
+                    for &(tid, _) in own_tags {
+                        used_in_root.insert(tid);
+                    }
                 }
             }
         }
@@ -1355,6 +1420,7 @@ impl Database {
         let mut out: Vec<TagSummary> = ctx
             .tags_map
             .iter()
+            .filter(|(id, _)| root_id.is_none() || used_in_root.contains(*id))
             .map(|(&id, (dim, name))| TagSummary {
                 id,
                 dimension: dim.clone(),
@@ -1813,28 +1879,58 @@ impl Database {
         }))
     }
 
-    pub fn stats(&self) -> Result<StatsSummary> {
-        let root_count: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM roots", [], |r| r.get(0))?;
-        let folder_count: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM folders", [], |r| r.get(0))?;
-        let file_count: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM files WHERE missing = 0",
-            [],
-            |r| r.get(0),
-        )?;
+    pub fn stats(&self, root_id: Option<i64>) -> Result<StatsSummary> {
+        let (root_count, folder_count, file_count): (i64, i64, i64) = match root_id {
+            Some(rid) => {
+                let rc: i64 = self.conn.query_row(
+                    "SELECT COUNT(*) FROM roots WHERE id = ?1",
+                    params![rid],
+                    |r| r.get(0),
+                )?;
+                let fc: i64 = self.conn.query_row(
+                    "SELECT COUNT(*) FROM folders WHERE root_id = ?1",
+                    params![rid],
+                    |r| r.get(0),
+                )?;
+                let flc: i64 = self.conn.query_row(
+                    "SELECT COUNT(*) FROM files WHERE missing = 0 AND root_id = ?1",
+                    params![rid],
+                    |r| r.get(0),
+                )?;
+                (rc, fc, flc)
+            }
+            None => {
+                let rc: i64 =
+                    self.conn
+                        .query_row("SELECT COUNT(*) FROM roots", [], |r| r.get(0))?;
+                let fc: i64 =
+                    self.conn
+                        .query_row("SELECT COUNT(*) FROM folders", [], |r| r.get(0))?;
+                let flc: i64 = self.conn.query_row(
+                    "SELECT COUNT(*) FROM files WHERE missing = 0",
+                    [],
+                    |r| r.get(0),
+                )?;
+                (rc, fc, flc)
+            }
+        };
 
         let ctx = self.load_context()?;
         let mut untagged_count = 0usize;
         {
             let mut stmt = self
                 .conn
-                .prepare("SELECT id, folder_id FROM files WHERE missing = 0")?;
-            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+                .prepare("SELECT id, root_id, folder_id FROM files WHERE missing = 0")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+            })?;
             for row in rows {
-                let (fid, did) = row?;
+                let (fid, r_id, did) = row?;
+                if let Some(rid) = root_id {
+                    if r_id != rid {
+                        continue;
+                    }
+                }
                 if ctx.effective_tag_ids(fid, did).is_empty() {
                     untagged_count += 1;
                 }

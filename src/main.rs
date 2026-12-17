@@ -78,9 +78,13 @@ async fn main() -> Result<()> {
             }
         }
 
-        Commands::Folders => {
+        Commands::Folders { root } => {
             let db = Database::open(&paths.db_path)?;
-            let folders = db.list_folder_tree()?;
+            let root_id = match root.as_deref() {
+                Some(spec) => Some(db.resolve_root_spec(spec)?),
+                None => None,
+            };
+            let folders = db.list_folder_tree(root_id)?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&folders)?);
             } else if folders.is_empty() {
@@ -125,6 +129,7 @@ async fn main() -> Result<()> {
         }
 
         Commands::List {
+            root,
             query,
             tags,
             exclude,
@@ -134,7 +139,12 @@ async fn main() -> Result<()> {
             limit,
         } => {
             let db = Database::open(&paths.db_path)?;
+            let root_id = match root.as_deref() {
+                Some(spec) => Some(db.resolve_root_spec(spec)?),
+                None => None,
+            };
             let filter = FileFilter {
+                root_id,
                 recursive: true,
                 query,
                 tags_all: tags,
@@ -269,9 +279,13 @@ async fn main() -> Result<()> {
             }
         }
 
-        Commands::Tags => {
+        Commands::Tags { root } => {
             let db = Database::open(&paths.db_path)?;
-            let tags = db.list_tags_with_counts()?;
+            let root_id = match root.as_deref() {
+                Some(spec) => Some(db.resolve_root_spec(spec)?),
+                None => None,
+            };
+            let tags = db.list_tags_with_counts(root_id)?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&tags)?);
             } else if tags.is_empty() {
@@ -283,9 +297,13 @@ async fn main() -> Result<()> {
             }
         }
 
-        Commands::Stats => {
+        Commands::Stats { root } => {
             let db = Database::open(&paths.db_path)?;
-            let stats = db.stats()?;
+            let root_id = match root.as_deref() {
+                Some(spec) => Some(db.resolve_root_spec(spec)?),
+                None => None,
+            };
+            let stats = db.stats(root_id)?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&stats)?);
             } else {

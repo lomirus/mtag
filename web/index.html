@@ -49,7 +49,7 @@
           id="btn-rescan"
           class="icon-toggle-btn tooltip-end"
           data-i18n-tooltip="rescanTitle"
-          data-tooltip="Incrementally rescan all mounted directories"
+          data-tooltip="Incrementally rescan current directory"
           aria-label="Rescan"
         >
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -79,6 +79,11 @@
     <div class="workspace">
       <!-- Left sidebar -->
       <aside class="sidebar">
+        <section class="side-section hidden" id="root-switcher-section">
+          <div class="side-title" data-i18n="sideDirectory">DIRECTORY</div>
+          <select id="select-root" class="root-select" aria-label="Current directory"></select>
+        </section>
+
         <section class="side-section">
           <div class="side-title" data-i18n="sideViews">VIEWS</div>
           <ul class="nav-list" id="quick-views">
