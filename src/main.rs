@@ -78,6 +78,17 @@ async fn main() -> Result<()> {
             }
         }
 
+        Commands::RenameRoot { root, name } => {
+            let db = Database::open(&paths.db_path)?;
+            let root_id = db.resolve_root_spec(&root)?;
+            let updated = db.rename_root(root_id, &name)?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&updated)?);
+            } else {
+                println!("[#{}] Renamed to \"{}\"  ({})", updated.id, updated.name, updated.path);
+            }
+        }
+
         Commands::Folders { root } => {
             let db = Database::open(&paths.db_path)?;
             let root_id = match root.as_deref() {

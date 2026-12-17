@@ -33,8 +33,9 @@ mtag serve --open
 Run `mtag --help` or `mtag <command> --help` for full examples and JSON schemas.
 
 ```bash
-# List mounted roots and scope queries to one root (--root accepts ID, name, or path)
+# List mounted roots, optionally rename a display alias, and scope queries to one root (--root accepts ID, alias, or path)
 mtag --json roots
+mtag rename-root 1 "AI Dramas"
 mtag --json folders --root 1
 mtag --json tags --root 1
 
@@ -60,7 +61,7 @@ mtag stats
 ## REST API Overview
 
 - `GET /api/settings`, `PUT /api/settings` — Read/update UI settings (e.g., `{"language": "en" | "zh-CN" | "zh-TW"}`)
-- `GET /api/stats`, `GET /api/roots`, `POST /api/roots/scan`
+- `GET /api/stats`, `GET /api/roots`, `POST /api/roots/scan`, `PATCH /api/roots/{id}`, `DELETE /api/roots/{id}`
 - `GET /api/folders`, `POST /api/folders/{id}/series`, `POST /api/folders/{id}/tags`
 - `GET /api/tags`, `GET /api/browse`, `GET /api/files/{id}`, `POST /api/files/{id}/tags`
 - `GET /api/thumbs/{id}`, `GET /api/stream/{id}` (HTTP Range streaming)

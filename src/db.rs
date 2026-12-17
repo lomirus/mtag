@@ -457,6 +457,26 @@ impl Database {
         Ok(())
     }
 
+    pub fn rename_root(&self, root_id: i64, new_name: &str) -> Result<RootEntry> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Err(anyhow!("Directory display name cannot be empty"));
+        }
+        let changed = self.conn.execute(
+            "UPDATE roots SET name = ?1 WHERE id = ?2",
+            params![trimmed, root_id],
+        )?;
+        if changed == 0 {
+            return Err(anyhow!("Root ID {} not found", root_id));
+        }
+        self.conn.execute(
+            "UPDATE folders SET name = ?1 WHERE root_id = ?2 AND rel_path = ''",
+            params![trimmed, root_id],
+        )?;
+        self.get_root(root_id)?
+            .ok_or_else(|| anyhow!("Root ID {} not found", root_id))
+    }
+
     pub fn list_roots(&self) -> Result<Vec<RootEntry>> {
         let mut stmt = self.conn.prepare(
             "SELECT r.id, r.path, r.name, r.created_at,

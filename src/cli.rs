@@ -143,6 +143,14 @@ pub enum Commands {
     /// List all mounted root directories
     Roots,
 
+    /// Rename a mounted root's display alias in mtag (does not rename the folder on disk)
+    RenameRoot {
+        /// Target root (numeric ID, current alias, or path)
+        root: String,
+        /// New display alias
+        name: String,
+    },
+
     /// List all folders in the library tree (with series flags, counts, and tags)
     #[command(after_long_help = FOLDERS_AFTER_LONG_HELP)]
     Folders {

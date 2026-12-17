@@ -66,7 +66,7 @@ pub async fn run_server(
         .route("/api/roots/scan", post(api_scan_root))
         .route("/api/scan/status", get(api_scan_status))
         .route("/api/scan/cancel", post(api_scan_cancel))
-        .route("/api/roots/{id}", delete(api_delete_root))
+        .route("/api/roots/{id}", delete(api_delete_root).patch(api_rename_root))
         // Folders & series & folder tags
         .route("/api/folders", get(api_list_folders))
         .route("/api/folders/{id}/series", post(api_set_folder_series))
@@ -486,6 +486,23 @@ async fn api_scan_root(State(state): State<AppState>, Json(req): Json<ScanReques
     });
 
     (StatusCode::ACCEPTED, Json(initial_status)).into_response()
+}
+
+#[derive(Deserialize)]
+struct RenameRootRequest {
+    name: String,
+}
+
+async fn api_rename_root(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+    Json(req): Json<RenameRootRequest>,
+) -> Response {
+    let db = state.db.lock().unwrap();
+    match db.rename_root(id, &req.name) {
+        Ok(updated) => Json(updated).into_response(),
+        Err(e) => err_response(StatusCode::BAD_REQUEST, e),
+    }
 }
 
 async fn api_delete_root(State(state): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {

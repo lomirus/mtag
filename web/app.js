@@ -24,6 +24,7 @@ const state = {
   selectedFile: null,
   selectedFolderId: null,
   playingFileId: null,
+  editingRootId: null,
 
   dirBrowserOpen: false,
   dirBrowserCurrent: "",
@@ -1283,6 +1284,28 @@ function renderSettingsRoots() {
   box.innerHTML = state.roots
     .map((r) => {
       const isCurrent = r.id === state.rootId;
+      const isEditing = r.id === state.editingRootId;
+      if (isEditing) {
+        return `
+      <div class="root-item ${isCurrent ? "active" : ""}" data-editing-root="${r.id}">
+        <div class="root-item-info">
+          <input
+            type="text"
+            class="root-rename-input"
+            id="input-rename-root-${r.id}"
+            value="${escapeHtml(r.name)}"
+            placeholder="${escapeHtml(t("settingsRenamePlaceholder"))}"
+            autocomplete="off"
+          />
+          <div class="root-item-path" title="${escapeHtml(r.path)}">${escapeHtml(r.path)}</div>
+        </div>
+        <div class="root-item-actions">
+          <button type="button" class="btn-primary" data-save-rename-root="${r.id}" style="height:26px;padding:0 10px;font-size:12px;">${escapeHtml(t("settingsSave"))}</button>
+          <button type="button" class="btn-ghost" data-cancel-rename-root="${r.id}" style="height:26px;padding:0 10px;font-size:12px;">${escapeHtml(t("cancel"))}</button>
+        </div>
+      </div>
+    `;
+      }
       return `
       <div class="root-item ${isCurrent ? "active" : ""}" data-select-root="${r.id}">
         <div class="root-item-info">
@@ -1293,7 +1316,10 @@ function renderSettingsRoots() {
           </div>
           <div class="root-item-path" title="${escapeHtml(r.path)}">${escapeHtml(r.path)}</div>
         </div>
-        <button type="button" class="btn-ghost" data-remove-root="${r.id}" data-root-name="${escapeHtml(r.name)}" style="height:26px;padding:0 10px;font-size:12px;">${escapeHtml(t("settingsRemoveRoot"))}</button>
+        <div class="root-item-actions">
+          <button type="button" class="btn-ghost" data-rename-root="${r.id}" style="height:26px;padding:0 10px;font-size:12px;">${escapeHtml(t("settingsRenameRoot"))}</button>
+          <button type="button" class="btn-ghost" data-remove-root="${r.id}" data-root-name="${escapeHtml(r.name)}" style="height:26px;padding:0 10px;font-size:12px;">${escapeHtml(t("settingsRemoveRoot"))}</button>
+        </div>
       </div>
     `;
     })
@@ -1301,7 +1327,7 @@ function renderSettingsRoots() {
 
   box.querySelectorAll("[data-select-root]").forEach((row) => {
     row.addEventListener("click", async (e) => {
-      if (e.target.closest("[data-remove-root]")) return;
+      if (e.target.closest(".root-item-actions")) return;
       const rid = Number(row.dataset.selectRoot);
       if (rid !== state.rootId) {
         await switchRoot(rid);
@@ -1310,6 +1336,75 @@ function renderSettingsRoots() {
     });
   });
 
+  box.querySelectorAll("[data-rename-root]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const rid = Number(btn.dataset.renameRoot);
+      state.editingRootId = rid;
+      renderSettingsRoots();
+      const input = $(`input-rename-root-${rid}`);
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    });
+  });
+
+  if (state.editingRootId != null) {
+    const rid = state.editingRootId;
+    const input = $(`input-rename-root-${rid}`);
+    const submitRename = async () => {
+      if (!input) return;
+      const nextName = input.value.trim();
+      if (!nextName) {
+        input.focus();
+        return;
+      }
+      try {
+        await api(`/api/roots/${rid}`, {
+          method: "PATCH",
+          body: JSON.stringify({ name: nextName }),
+        });
+        state.editingRootId = null;
+        await refreshAll();
+      } catch (err) {
+        setStatus(err.message, true);
+      }
+    };
+    const cancelRename = () => {
+      state.editingRootId = null;
+      renderSettingsRoots();
+    };
+    const saveBtn = box.querySelector(`[data-save-rename-root="${rid}"]`);
+    const cancelBtn = box.querySelector(`[data-cancel-rename-root="${rid}"]`);
+    if (saveBtn) {
+      saveBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        submitRename();
+      });
+    }
+    if (cancelBtn) {
+      cancelBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        cancelRename();
+      });
+    }
+    if (input) {
+      input.addEventListener("click", (e) => e.stopPropagation());
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          e.stopPropagation();
+          submitRename();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          cancelRename();
+        }
+      });
+    }
+  }
+
   box.querySelectorAll("[data-remove-root]").forEach((btn) => {
     btn.addEventListener("click", async (e) => {
       e.stopPropagation();
@@ -1317,6 +1412,9 @@ function renderSettingsRoots() {
       const name = btn.dataset.rootName;
       if (!confirm(t("settingsRemoveConfirm", { name }))) return;
       await api(`/api/roots/${id}`, { method: "DELETE" });
+      if (state.editingRootId === id) {
+        state.editingRootId = null;
+      }
       if (state.rootId === id) {
         state.rootId = null;
         saveActiveRootPref(null);
@@ -1338,12 +1436,14 @@ function renderSettingsRoots() {
 }
 
 function openSettingsModal() {
+  state.editingRootId = null;
   syncSettingsControls();
   renderSettingsRoots();
   $("modal-settings").classList.remove("hidden");
 }
 
 function closeSettingsModal() {
+  state.editingRootId = null;
   $("modal-settings").classList.add("hidden");
 }
 
