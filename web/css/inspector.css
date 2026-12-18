@@ -1,0 +1,352 @@
+/* Right property inspector */
+.inspector {
+  width: 300px;
+  flex-shrink: 0;
+  background: var(--bg);
+  padding: 18px 16px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.inspector .toggle-inline,
+.modal-body .toggle-inline {
+  white-space: normal;
+  align-items: flex-start;
+  line-height: 1.45;
+}
+
+.inspector .toggle-inline input[type="checkbox"],
+.modal-body .toggle-inline input[type="checkbox"] {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.inspector-empty {
+  margin: auto 0;
+  text-align: center;
+  color: var(--text-muted);
+  padding: 20px;
+  line-height: 1.6;
+}
+
+.insp-preview {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.insp-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #111418;
+}
+
+.insp-title {
+  font-size: 14px;
+  font-weight: 600;
+  word-break: break-all;
+  margin: 0;
+}
+
+.insp-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.insp-kv {
+  display: grid;
+  grid-template-columns: 70px 1fr;
+  row-gap: 7px;
+  column-gap: 8px;
+  font-size: 12px;
+}
+
+.insp-k {
+  color: var(--text-muted);
+}
+
+.insp-v {
+  color: var(--text);
+  word-break: break-all;
+}
+
+.insp-path-value {
+  line-height: 1.5;
+}
+
+.insp-path-link {
+  border: none;
+  background: none;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 2px;
+  word-break: break-all;
+  transition: color 0.12s, text-decoration-color 0.12s;
+}
+
+.insp-path-link:hover {
+  color: var(--accent);
+  text-decoration-color: var(--accent);
+}
+
+.insp-path-sep {
+  color: var(--text-muted);
+  margin: 0 2px;
+}
+
+.insp-path-leaf {
+  color: var(--text-secondary);
+}
+
+.insp-section-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+}
+
+.tag-edit-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.tag-removable {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  background: var(--tone-bg, var(--bg-subtle));
+  border: 1px solid var(--tone-border, var(--border));
+  color: var(--tone-text, var(--text));
+}
+
+.tag-removable.inherited {
+  border-style: dashed;
+}
+
+.tag-removable.tag-locate-btn {
+  font-family: inherit;
+  line-height: inherit;
+  cursor: pointer;
+  transition: border-color 0.12s, box-shadow 0.12s, filter 0.12s;
+}
+
+.tag-removable.tag-locate-btn:hover {
+  border-style: solid;
+  border-color: var(--tone-dot, var(--accent));
+  filter: brightness(0.97);
+}
+
+.tag-removable.tag-locate-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tag-inherited-meta {
+  font-size: 10px;
+  opacity: 0.72;
+  white-space: nowrap;
+}
+
+.tag-removable.tag-locate-btn:hover .tag-inherited-meta {
+  opacity: 1;
+}
+
+.tag-removable.just-located {
+  animation: tag-locate-pulse 1.5s ease;
+}
+
+@keyframes tag-locate-pulse {
+  0% {
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+  70% {
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.22);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.tag-removable button {
+  border: none;
+  background: none;
+  cursor: pointer;
+  padding: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.tag-removable button:hover {
+  color: var(--danger);
+}
+
+.tag-input-row {
+  display: flex;
+  gap: 6px;
+}
+
+.text-input {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  outline: none;
+  background: var(--bg);
+}
+
+.text-input:focus {
+  border-color: var(--accent);
+}
+
+.text-input::-webkit-calendar-picker-indicator {
+  display: none !important;
+  opacity: 0;
+}
+
+.insp-hint {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* Bottom status bar */
+.statusbar {
+  height: 28px;
+  padding: 0 16px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+
+.statusbar.status-error {
+  background: var(--danger);
+  border-top-color: var(--danger);
+  color: #ffffff;
+}
+
+.statusbar.status-error .muted {
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.statusbar.status-warning {
+  background: #f59e0b;
+  border-top-color: #d97706;
+  color: #1f242d;
+}
+
+.statusbar.status-warning .muted {
+  color: rgba(31, 36, 45, 0.72);
+}
+
+#status-left.clickable {
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.statusbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.status-health-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+  white-space: nowrap;
+}
+
+.status-health-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.status-health-btn.is-ok {
+  color: #15803d;
+  border-color: #bbf7d0;
+  background: #f0fdf4;
+}
+
+.status-health-btn.is-warning {
+  color: #92400e;
+  border-color: #fcd34d;
+  background: #fffbeb;
+}
+
+.status-health-btn.is-error {
+  color: var(--danger);
+  border-color: #fca5a5;
+  background: var(--danger-soft);
+}
+
+.statusbar.status-error .status-health-btn,
+.statusbar.status-warning .status-health-btn {
+  background: rgba(255, 255, 255, 0.92);
+}
+
+#btn-check {
+  position: relative;
+}
+
+#btn-check.has-error::after,
+#btn-check.has-warning::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+#btn-check.has-error::after {
+  background: var(--danger);
+}
+
+#btn-check.has-warning::after {
+  background: #f59e0b;
+}

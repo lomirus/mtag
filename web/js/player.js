@@ -1,0 +1,24 @@
+import { $, state } from "./state.js";
+
+export function openPlayerModal(fileId) {
+  const file = state.browseData?.files.find((f) => f.id === fileId);
+  if (!file) return;
+  state.playingFileId = fileId;
+  $("player-title").textContent = file.filename;
+  const stage = $("player-stage");
+  const src = `/api/stream/${file.id}`;
+  if (file.media_type === "video") {
+    stage.innerHTML = `<video controls autoplay src="${src}"></video>`;
+  } else if (file.media_type === "audio") {
+    stage.innerHTML = `<audio controls autoplay src="${src}"></audio>`;
+  } else {
+    stage.innerHTML = `<img src="${src}" alt="" />`;
+  }
+  $("modal-player").classList.remove("hidden");
+}
+
+export function closePlayerModal() {
+  $("modal-player").classList.add("hidden");
+  $("player-stage").innerHTML = "";
+  state.playingFileId = null;
+}
