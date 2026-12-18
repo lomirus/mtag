@@ -210,19 +210,46 @@ async fn main() -> Result<()> {
         Commands::Check {
             root,
             verify_disk,
+            fix,
             all,
             limit,
             strict,
         } => {
-            let db = Database::open(&paths.db_path)?;
+            let mut db = Database::open(&paths.db_path)?;
             let root_id = match root.as_deref() {
                 Some(spec) => Some(db.resolve_root_spec(spec)?),
                 None => None,
             };
-            let report = db.check_library(root_id, verify_disk)?;
-            if cli.json {
-                println!("{}", serde_json::to_string_pretty(&report)?);
+            let report = if fix {
+                let fix_report = db.fix_library(
+                    root_id,
+                    db::FixOptions {
+                        prune_missing: true,
+                        remove_redundant: true,
+                        verify_disk,
+                    },
+                    Some(&paths.thumbs_dir),
+                )?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&fix_report)?);
+                } else {
+                    println!(
+                        "Auto-fixed: pruned {} missing file(s), removed {} redundant file tag(s), pruned {} empty folder(s), pruned {} orphan tag(s)",
+                        fix_report.pruned_missing_files,
+                        fix_report.removed_redundant_tags,
+                        fix_report.pruned_folders,
+                        fix_report.pruned_orphan_tags
+                    );
+                }
+                fix_report.remaining
             } else {
+                let r = db.check_library(root_id, verify_disk)?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&r)?);
+                }
+                r
+            };
+            if !cli.json {
                 let shown = if all {
                     report.issues.len()
                 } else {

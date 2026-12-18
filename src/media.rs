@@ -3,7 +3,7 @@ use md5::{Digest, Md5};
 use regex::Regex;
 use serde::Deserialize;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -45,6 +45,47 @@ pub fn compute_md5_cancellable(path: &Path, cancel: &AtomicBool) -> Result<Optio
         hasher.update(&buf[..n]);
     }
     Ok(Some(hex::encode(hasher.finalize())))
+}
+
+/// Compute a fast partial content fingerprint (size + head/middle/tail 64 KiB samples).
+/// Enables instant move/rename detection on large video libraries without hashing gigabytes.
+pub fn compute_quick_hash(path: &Path, size: i64) -> Result<String> {
+    const SAMPLE_LEN: u64 = 64 * 1024;
+    let mut file = File::open(path)
+        .with_context(|| format!("Failed to read file for quick hash: {}", path.display()))?;
+    let u_size = size.max(0) as u64;
+    let mut hasher = Md5::new();
+    hasher.update(u_size.to_le_bytes());
+
+    if u_size <= SAMPLE_LEN * 3 {
+        let mut buf = vec![0u8; (u_size as usize).max(1)];
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+    } else {
+        let mut buf = vec![0u8; SAMPLE_LEN as usize];
+        let offsets = [0u64, (u_size - SAMPLE_LEN) / 2, u_size - SAMPLE_LEN];
+        for off in offsets {
+            file.seek(SeekFrom::Start(off))?;
+            let mut remaining = SAMPLE_LEN as usize;
+            let mut filled = 0usize;
+            while remaining > 0 {
+                let n = file.read(&mut buf[filled..filled + remaining])?;
+                if n == 0 {
+                    break;
+                }
+                filled += n;
+                remaining -= n;
+            }
+            hasher.update(&buf[..filled]);
+        }
+    }
+
+    Ok(hex::encode(hasher.finalize()))
 }
 
 #[derive(Debug, Deserialize)]

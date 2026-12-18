@@ -164,7 +164,10 @@
     <!-- Bottom status bar -->
     <footer class="statusbar">
       <span id="status-left" data-i18n="statusReady">Ready</span>
-      <span id="status-right" class="muted" data-i18n="statusReadOnly">Read-only on source files · Checksums preserved</span>
+      <span class="statusbar-right">
+        <button type="button" id="status-health" class="status-health-btn hidden" title="Click to open Library Check &amp; Auto-Fix"></button>
+        <span id="status-right" class="muted" data-i18n="statusReadOnly">Read-only on source files · Checksums preserved</span>
+      </span>
     </footer>
   </div>
 
@@ -350,6 +353,7 @@
       </div>
       <div class="modal-body">
         <div id="check-summary" class="check-summary"></div>
+        <div id="check-actions-bar" class="check-actions-bar hidden"></div>
         <div id="check-issues-list" class="check-issues-list"></div>
       </div>
       <div class="modal-footer">

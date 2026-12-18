@@ -227,6 +227,9 @@ pub enum Commands {
         /// Also verify every indexed file still exists on disk
         #[arg(long)]
         verify_disk: bool,
+        /// Automatically fix safe issues (prune missing files, empty folders, and redundant file tags)
+        #[arg(long)]
+        fix: bool,
         /// Print all issues instead of capping terminal output (default limit: 50)
         #[arg(long)]
         all: bool,

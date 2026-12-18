@@ -1,8 +1,8 @@
 use crate::config::{normalize_abs_path, normalize_rel_path};
 use crate::db::{Database, UpsertFileInput};
 use crate::media::{
-    classify_media_type, compute_md5_cancellable, extract_episode_num, generate_video_thumbnail,
-    probe_media,
+    classify_media_type, compute_md5_cancellable, compute_quick_hash, extract_episode_num,
+    generate_video_thumbnail, probe_media,
 };
 use anyhow::Result;
 use serde::Serialize;
@@ -180,6 +180,7 @@ pub fn scan_directory(
     }
 
     let seen_ids: Mutex<HashSet<i64>> = Mutex::new(HashSet::with_capacity(discovered_files.len()));
+    let moved_folders: Mutex<HashMap<i64, HashSet<i64>>> = Mutex::new(HashMap::new());
     let folder_cache = Mutex::new(folder_cache);
     let next_idx = AtomicUsize::new(0);
     let report_mutex = Mutex::new(report);
@@ -234,8 +235,15 @@ pub fn scan_directory(
                         continue;
                     };
 
-                    if let Some((existing_id, existing_md5)) = unchanged_hit {
+                    if let Some((existing_id, existing_md5, existing_qhash)) = unchanged_hit {
                         seen_ids.lock().unwrap().insert(existing_id);
+
+                        if existing_qhash.is_none() {
+                            if let Ok(qhash) = compute_quick_hash(&item.abs_path, item.size) {
+                                let db = db_mutex.lock().unwrap();
+                                let _ = db.update_file_quick_hash(existing_id, &qhash);
+                            }
+                        }
 
                         if opts.compute_md5 && existing_md5.is_none() {
                             match compute_md5_cancellable(&item.abs_path, cancel) {
@@ -267,6 +275,51 @@ pub fn scan_directory(
                     }
 
                     let episode_num = extract_episode_num(&filename);
+                    let quick_hash = compute_quick_hash(&item.abs_path, item.size).ok();
+
+                    // Fast automatic move/rename relocation via partial content fingerprint (no full MD5 required)
+                    if let Some(ref qh) = quick_hash {
+                        let relocated = {
+                            let db = db_mutex.lock().unwrap();
+                            db.try_relocate_by_quick_hash(
+                                qh,
+                                item.size,
+                                root_id,
+                                folder_id,
+                                &rel_path,
+                                &filename,
+                                &item.ext,
+                                item.mtime,
+                                episode_num,
+                            )
+                            .ok()
+                            .flatten()
+                        };
+                        if let Some((rid, old_fid)) = relocated {
+                            seen_ids.lock().unwrap().insert(rid);
+                            if old_fid != folder_id {
+                                moved_folders
+                                    .lock()
+                                    .unwrap()
+                                    .entry(old_fid)
+                                    .or_default()
+                                    .insert(folder_id);
+                            }
+                            if opts.generate_thumbs && item.media_type == "video" {
+                                let thumb_path = thumbs_dir.join(format!("{}.jpg", rid));
+                                if !thumb_path.exists() {
+                                    let _ = generate_video_thumbnail(&item.abs_path, &thumb_path, None);
+                                }
+                            }
+                            report_mutex.lock().unwrap().relocated += 1;
+                            if let Some(p) = progress {
+                                let mut st = p.lock().unwrap();
+                                st.processed += 1;
+                                st.relocated += 1;
+                            }
+                            continue;
+                        }
+                    }
 
                     let md5 = if opts.compute_md5 {
                         match compute_md5_cancellable(&item.abs_path, cancel) {
@@ -282,23 +335,33 @@ pub fn scan_directory(
                     };
 
                     if let Some(ref hash) = md5 {
-                        let relocated_id = {
+                        let relocated = {
                             let db = db_mutex.lock().unwrap();
                             db.try_relocate_by_md5(
                                 hash,
+                                quick_hash.as_deref(),
                                 item.size,
                                 root_id,
                                 folder_id,
                                 &rel_path,
                                 &filename,
+                                &item.ext,
                                 item.mtime,
                                 episode_num,
                             )
                             .ok()
                             .flatten()
                         };
-                        if let Some(rid) = relocated_id {
+                        if let Some((rid, old_fid)) = relocated {
                             seen_ids.lock().unwrap().insert(rid);
+                            if old_fid != folder_id {
+                                moved_folders
+                                    .lock()
+                                    .unwrap()
+                                    .entry(old_fid)
+                                    .or_default()
+                                    .insert(folder_id);
+                            }
                             if opts.generate_thumbs && item.media_type == "video" {
                                 let thumb_path = thumbs_dir.join(format!("{}.jpg", rid));
                                 if !thumb_path.exists() {
@@ -332,6 +395,7 @@ pub fn scan_directory(
                         size: item.size,
                         mtime: item.mtime,
                         md5,
+                        quick_hash,
                         width: media_meta.width,
                         height: media_meta.height,
                         duration_sec: media_meta.duration_sec,
@@ -367,11 +431,13 @@ pub fn scan_directory(
 
     let mut report = report_mutex.into_inner().unwrap();
     let seen_ids = seen_ids.into_inner().unwrap();
+    let moved_folders = moved_folders.into_inner().unwrap();
 
     // Only prune missing files & empty folders if scan completed without cancellation
     if !report.cancelled {
         let db = db_mutex.lock().unwrap();
         let _ = db.mark_unseen_files_missing(root_id, &seen_ids);
+        let _ = db.migrate_relocated_folder_metadata(root_id, &moved_folders);
         report.pruned_folders = db.prune_empty_folders(root_id)?;
         let _ = db.auto_detect_series_folders(Some(root_id));
     }

@@ -1,5 +1,5 @@
 use crate::config::AppPaths;
-use crate::db::{AppSettings, Database, FileFilter};
+use crate::db::{AppSettings, BatchOp, Database, FileFilter, FixOptions};
 use crate::media::generate_video_thumbnail;
 use crate::opener::{open_with_system, reveal_in_explorer};
 use crate::scanner::{ScanOptions, ScanStatus, scan_directory};
@@ -133,6 +133,8 @@ pub async fn run_server(
             delete(api_delete_root_rule),
         )
         .route("/api/check", get(api_check_library))
+        .route("/api/check/fix", post(api_fix_library))
+        .route("/api/batch", post(api_apply_batch))
         // Folders & series & folder tags
         .route("/api/folders", get(api_list_folders))
         .route("/api/folders/{id}/series", post(api_set_folder_series))
@@ -1062,6 +1064,62 @@ async fn api_check_library(
     match result {
         Ok(Ok(report)) => Json(report).into_response(),
         Ok(Err(e)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct FixRequest {
+    root_id: Option<i64>,
+    #[serde(default = "default_true_req")]
+    prune_missing: bool,
+    #[serde(default = "default_true_req")]
+    remove_redundant: bool,
+    #[serde(default)]
+    verify_disk: bool,
+}
+
+fn default_true_req() -> bool {
+    true
+}
+
+async fn api_fix_library(
+    State(state): State<AppState>,
+    Json(req): Json<FixRequest>,
+) -> Response {
+    let db_arc = state.db.clone();
+    let thumbs_dir = state.paths.thumbs_dir.clone();
+    let opts = FixOptions {
+        prune_missing: req.prune_missing,
+        remove_redundant: req.remove_redundant,
+        verify_disk: req.verify_disk,
+    };
+    let root_id = req.root_id;
+    let result = tokio::task::spawn_blocking(move || {
+        let mut db = db_arc.lock().unwrap();
+        db.fix_library(root_id, opts, Some(&thumbs_dir))
+    })
+    .await;
+    match result {
+        Ok(Ok(report)) => Json(report).into_response(),
+        Ok(Err(e)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn api_apply_batch(
+    State(state): State<AppState>,
+    Json(batch): Json<BatchOp>,
+) -> Response {
+    let db_arc = state.db.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let mut db = db_arc.lock().unwrap();
+        db.apply_batch(&batch)
+    })
+    .await;
+    match result {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => err_response(StatusCode::BAD_REQUEST, e),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }

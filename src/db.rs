@@ -131,6 +131,39 @@ pub struct CheckReport {
     pub issues: Vec<CheckIssue>,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct FixOptions {
+    #[serde(default = "default_true")]
+    pub prune_missing: bool,
+    #[serde(default = "default_true")]
+    pub remove_redundant: bool,
+    #[serde(default)]
+    pub verify_disk: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for FixOptions {
+    fn default() -> Self {
+        Self {
+            prune_missing: true,
+            remove_redundant: true,
+            verify_disk: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FixReport {
+    pub pruned_missing_files: usize,
+    pub removed_redundant_tags: usize,
+    pub pruned_folders: usize,
+    pub pruned_orphan_tags: usize,
+    pub remaining: CheckReport,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FolderEntry {
     pub id: i64,
@@ -323,6 +356,7 @@ pub struct UpsertFileInput {
     pub size: i64,
     pub mtime: i64,
     pub md5: Option<String>,
+    pub quick_hash: Option<String>,
     pub width: Option<i64>,
     pub height: Option<i64>,
     pub duration_sec: Option<f64>,
@@ -382,6 +416,7 @@ impl Database {
                 size INTEGER NOT NULL,
                 mtime INTEGER NOT NULL,
                 md5 TEXT,
+                quick_hash TEXT,
                 width INTEGER,
                 height INTEGER,
                 duration_sec REAL,
@@ -477,6 +512,21 @@ impl Database {
                 [],
             )?;
         }
+        // Seamless migration for files.quick_hash (fast move/rename detection)
+        let has_quick_hash: bool = self
+            .conn
+            .prepare("PRAGMA table_info(files)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .filter_map(|r| r.ok())
+            .any(|col| col == "quick_hash");
+        if !has_quick_hash {
+            self.conn
+                .execute("ALTER TABLE files ADD COLUMN quick_hash TEXT", [])?;
+        }
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_files_root_size_qhash ON files(root_id, size, quick_hash)",
+            [],
+        )?;
         Ok(())
     }
 
@@ -1036,7 +1086,7 @@ impl Database {
         Ok(marked)
     }
 
-    /// 检查已有文件是否未变动（size + mtime 一致），若一致直接恢复 missing=0 返回文件 ID
+    /// 检查已有文件是否未变动（size + mtime 一致），若一致直接恢复 missing=0 返回文件 ID 及已有指纹
     pub fn touch_unchanged_file(
         &self,
         root_id: i64,
@@ -1044,81 +1094,256 @@ impl Database {
         rel_path: &str,
         size: i64,
         mtime: i64,
-    ) -> Result<Option<(i64, Option<String>)>> {
-        let existing: Option<(i64, i64, i64, Option<String>)> = self
+    ) -> Result<Option<(i64, Option<String>, Option<String>)>> {
+        let existing: Option<(i64, i64, i64, Option<String>, Option<String>)> = self
             .conn
             .query_row(
-                "SELECT id, size, mtime, md5 FROM files WHERE root_id = ?1 AND rel_path = ?2",
+                "SELECT id, size, mtime, md5, quick_hash FROM files WHERE root_id = ?1 AND rel_path = ?2",
                 params![root_id, rel_path],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()?;
-        if let Some((id, old_size, old_mtime, old_md5)) = existing {
+        if let Some((id, old_size, old_mtime, old_md5, old_qhash)) = existing {
             if old_size == size && old_mtime == mtime {
                 self.conn.execute(
                     "UPDATE files SET missing = 0, folder_id = ?1 WHERE id = ?2",
                     params![folder_id, id],
                 )?;
-                return Ok(Some((id, old_md5)));
+                return Ok(Some((id, old_md5, old_qhash)));
             }
         }
         Ok(None)
     }
 
-    /// If an existing record in the same root with the same MD5 + size no longer exists at its old path, relocate it to preserve all tags
-    pub fn try_relocate_by_md5(
+    /// If an existing record in the same root with the same quick_hash + size no longer exists at its old path,
+    /// relocate it in place to preserve file ID, file-level tags, and thumbnails.
+    /// Returns `(relocated_file_id, old_folder_id)`.
+    pub fn try_relocate_by_quick_hash(
         &self,
-        md5: &str,
+        quick_hash: &str,
         size: i64,
         new_root_id: i64,
         new_folder_id: i64,
         new_rel_path: &str,
         new_filename: &str,
+        new_ext: &str,
         new_mtime: i64,
         new_episode: Option<f64>,
-    ) -> Result<Option<i64>> {
+    ) -> Result<Option<(i64, i64)>> {
         let mut stmt = self.conn.prepare(
-            "SELECT f.id, r.path, f.rel_path, f.missing
+            "SELECT f.id, f.folder_id, r.path, f.rel_path, f.filename, f.missing
              FROM files f
              JOIN roots r ON r.id = f.root_id
-             WHERE f.md5 = ?1 AND f.size = ?2 AND f.root_id = ?3
-             ORDER BY f.missing DESC",
+             WHERE f.root_id = ?1 AND f.size = ?2 AND f.quick_hash = ?3
+             ORDER BY f.missing DESC, (f.filename = ?4) DESC",
         )?;
-        let candidates: Vec<(i64, String, String, i64)> = stmt
-            .query_map(params![md5, size, new_root_id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        let candidates: Vec<(i64, i64, String, String, String, i64)> = stmt
+            .query_map(params![new_root_id, size, quick_hash, new_filename], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
-        let mut chosen_id = None;
-        for (id, root_path, rel_path, missing) in candidates {
+        let mut chosen: Option<(i64, i64)> = None;
+        for (id, old_folder_id, root_path, rel_path, _old_filename, missing) in candidates {
+            if rel_path == new_rel_path {
+                continue;
+            }
             if missing != 0 || !join_root_rel(&root_path, &rel_path).exists() {
-                chosen_id = Some(id);
+                chosen = Some((id, old_folder_id));
                 break;
             }
         }
 
-        if let Some(old_id) = chosen_id {
+        if let Some((old_id, old_folder_id)) = chosen {
             let ts = now_ts();
             self.conn.execute(
                 "UPDATE files
-                 SET root_id = ?1, folder_id = ?2, rel_path = ?3, filename = ?4,
-                     mtime = ?5, episode_num = ?6, missing = 0, updated_at = ?7
-                 WHERE id = ?8",
+                 SET root_id = ?1, folder_id = ?2, rel_path = ?3, filename = ?4, ext = ?5,
+                     mtime = ?6, episode_num = ?7, missing = 0, updated_at = ?8
+                 WHERE id = ?9",
                 params![
                     new_root_id,
                     new_folder_id,
                     new_rel_path,
                     new_filename,
+                    new_ext,
                     new_mtime,
                     new_episode,
                     ts,
                     old_id
                 ],
             )?;
-            return Ok(Some(old_id));
+            return Ok(Some((old_id, old_folder_id)));
         }
         Ok(None)
+    }
+
+    /// If an existing record in the same root with the same MD5 + size no longer exists at its old path,
+    /// relocate it to preserve all tags. Returns `(relocated_file_id, old_folder_id)`.
+    pub fn try_relocate_by_md5(
+        &self,
+        md5: &str,
+        quick_hash: Option<&str>,
+        size: i64,
+        new_root_id: i64,
+        new_folder_id: i64,
+        new_rel_path: &str,
+        new_filename: &str,
+        new_ext: &str,
+        new_mtime: i64,
+        new_episode: Option<f64>,
+    ) -> Result<Option<(i64, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT f.id, f.folder_id, r.path, f.rel_path, f.missing
+             FROM files f
+             JOIN roots r ON r.id = f.root_id
+             WHERE f.md5 = ?1 AND f.size = ?2 AND f.root_id = ?3
+             ORDER BY f.missing DESC, (f.filename = ?4) DESC",
+        )?;
+        let candidates: Vec<(i64, i64, String, String, i64)> = stmt
+            .query_map(params![md5, size, new_root_id, new_filename], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        let mut chosen: Option<(i64, i64)> = None;
+        for (id, old_folder_id, root_path, rel_path, missing) in candidates {
+            if rel_path == new_rel_path {
+                continue;
+            }
+            if missing != 0 || !join_root_rel(&root_path, &rel_path).exists() {
+                chosen = Some((id, old_folder_id));
+                break;
+            }
+        }
+
+        if let Some((old_id, old_folder_id)) = chosen {
+            let ts = now_ts();
+            self.conn.execute(
+                "UPDATE files
+                 SET root_id = ?1, folder_id = ?2, rel_path = ?3, filename = ?4, ext = ?5,
+                     mtime = ?6, quick_hash = COALESCE(?7, quick_hash),
+                     episode_num = ?8, missing = 0, updated_at = ?9
+                 WHERE id = ?10",
+                params![
+                    new_root_id,
+                    new_folder_id,
+                    new_rel_path,
+                    new_filename,
+                    new_ext,
+                    new_mtime,
+                    quick_hash,
+                    new_episode,
+                    ts,
+                    old_id
+                ],
+            )?;
+            return Ok(Some((old_id, old_folder_id)));
+        }
+        Ok(None)
+    }
+
+    /// When a folder was renamed/moved on disk (its old path no longer exists and all its relocated
+    /// files moved into a single untagged destination folder), carry over its direct folder_tags
+    /// and series flags before empty folders are pruned.
+    pub fn migrate_relocated_folder_metadata(
+        &self,
+        root_id: i64,
+        moved_folders: &HashMap<i64, HashSet<i64>>,
+    ) -> Result<usize> {
+        if moved_folders.is_empty() {
+            return Ok(0);
+        }
+        let root_path: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT path FROM roots WHERE id = ?1",
+                params![root_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(root_path) = root_path else {
+            return Ok(0);
+        };
+
+        let mut migrated = 0usize;
+        let ts = now_ts();
+
+        for (&old_fid, targets) in moved_folders {
+            if targets.len() != 1 {
+                continue;
+            }
+            let new_fid = *targets.iter().next().unwrap();
+            if old_fid == new_fid {
+                continue;
+            }
+            let old_info: Option<(String, i64, i64)> = self
+                .conn
+                .query_row(
+                    "SELECT rel_path, is_series, series_override FROM folders WHERE id = ?1 AND root_id = ?2",
+                    params![old_fid, root_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let Some((old_rel, old_is_series, old_series_override)) = old_info else {
+                continue;
+            };
+            if old_rel.is_empty() || join_root_rel(&root_path, &old_rel).is_dir() {
+                continue;
+            }
+            let active_in_old: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM files WHERE folder_id = ?1 AND missing = 0",
+                params![old_fid],
+                |r| r.get(0),
+            )?;
+            if active_in_old > 0 {
+                continue;
+            }
+            let new_tag_count: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM folder_tags WHERE folder_id = ?1",
+                params![new_fid],
+                |r| r.get(0),
+            )?;
+            if new_tag_count > 0 {
+                continue;
+            }
+
+            let mut stmt = self.conn.prepare(
+                "SELECT tag_id, source FROM folder_tags WHERE folder_id = ?1",
+            )?;
+            let old_tags: Vec<(i64, String)> = stmt
+                .query_map(params![old_fid], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(stmt);
+
+            let mut did_migrate = false;
+            for (tid, src) in old_tags {
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO folder_tags (folder_id, tag_id, source, created_at)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![new_fid, tid, src, ts],
+                )?;
+                did_migrate = true;
+            }
+            if old_series_override != 0 || old_is_series != 0 {
+                self.conn.execute(
+                    "UPDATE folders SET is_series = ?1, series_override = ?2 WHERE id = ?3",
+                    params![old_is_series, old_series_override, new_fid],
+                )?;
+                did_migrate = true;
+            }
+            if did_migrate {
+                migrated += 1;
+            }
+        }
+        Ok(migrated)
     }
 
     pub fn upsert_file(&self, input: &UpsertFileInput) -> Result<i64> {
@@ -1137,10 +1362,11 @@ impl Database {
                 "UPDATE files
                  SET folder_id = ?1, filename = ?2, ext = ?3, media_type = ?4,
                      size = ?5, mtime = ?6, md5 = COALESCE(?7, md5),
-                     width = ?8, height = ?9,
-                     duration_sec = ?10, video_codec = ?11, audio_codec = ?12,
-                     episode_num = ?13, missing = 0, updated_at = ?14
-                 WHERE id = ?15",
+                     quick_hash = COALESCE(?8, quick_hash),
+                     width = ?9, height = ?10,
+                     duration_sec = ?11, video_codec = ?12, audio_codec = ?13,
+                     episode_num = ?14, missing = 0, updated_at = ?15
+                 WHERE id = ?16",
                 params![
                     input.folder_id,
                     input.filename,
@@ -1149,6 +1375,7 @@ impl Database {
                     input.size,
                     input.mtime,
                     input.md5,
+                    input.quick_hash,
                     input.width,
                     input.height,
                     input.duration_sec,
@@ -1164,10 +1391,10 @@ impl Database {
             self.conn.execute(
                 "INSERT INTO files (
                     root_id, folder_id, rel_path, filename, ext, media_type,
-                    size, mtime, md5, width, height,
+                    size, mtime, md5, quick_hash, width, height,
                     duration_sec, video_codec, audio_codec, episode_num,
                     missing, created_at, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0, ?16, ?16)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 0, ?17, ?17)",
                 params![
                     input.root_id,
                     input.folder_id,
@@ -1178,6 +1405,7 @@ impl Database {
                     input.size,
                     input.mtime,
                     input.md5,
+                    input.quick_hash,
                     input.width,
                     input.height,
                     input.duration_sec,
@@ -1195,6 +1423,14 @@ impl Database {
         self.conn.execute(
             "UPDATE files SET md5 = ?1, updated_at = ?2 WHERE id = ?3",
             params![md5, now_ts(), file_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_file_quick_hash(&self, file_id: i64, quick_hash: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE files SET quick_hash = ?1, updated_at = ?2 WHERE id = ?3",
+            params![quick_hash, now_ts(), file_id],
         )?;
         Ok(())
     }
@@ -2946,6 +3182,159 @@ impl Database {
             issues,
         })
     }
+
+    /// Automatically fix safe integrity issues:
+    /// - Optionally verify active files on disk and mark absent ones missing
+    /// - Prune missing file records (and clean up empty folders, orphan tags, and stale thumbnails)
+    /// - Remove redundant file-level tags already inherited from an ancestor folder
+    pub fn fix_library(
+        &mut self,
+        root_id: Option<i64>,
+        opts: FixOptions,
+        thumbs_dir: Option<&Path>,
+    ) -> Result<FixReport> {
+        let mut pruned_missing_files = 0usize;
+        let mut removed_redundant_tags = 0usize;
+        let mut pruned_folders = 0usize;
+        let mut pruned_orphan_tags = 0usize;
+        let mut affected_roots: HashSet<i64> = HashSet::new();
+        let mut removed_file_ids: Vec<i64> = Vec::new();
+
+        // 1. Optional disk verification: mark absent active files as missing
+        if opts.verify_disk {
+            let ctx = self.load_context(root_id)?;
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, root_id, rel_path FROM files WHERE missing = 0")?;
+            let active: Vec<(i64, i64, String)> = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(stmt);
+            for (fid, rid, rel_path) in active {
+                if let Some(target) = root_id {
+                    if rid != target {
+                        continue;
+                    }
+                }
+                if let Some(root_path) = ctx.root_paths.get(&rid) {
+                    if !join_root_rel(root_path, &rel_path).is_file() {
+                        self.conn
+                            .execute("UPDATE files SET missing = 1 WHERE id = ?1", params![fid])?;
+                    }
+                }
+            }
+        }
+
+        // 2. Prune missing file records
+        if opts.prune_missing {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, root_id FROM files WHERE missing = 1")?;
+            let missing_rows: Vec<(i64, i64)> = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(stmt);
+
+            let tx = self.conn.transaction()?;
+            for (fid, rid) in missing_rows {
+                if let Some(target) = root_id {
+                    if rid != target {
+                        continue;
+                    }
+                }
+                let n = tx.execute("DELETE FROM files WHERE id = ?1", params![fid])?;
+                if n > 0 {
+                    pruned_missing_files += n;
+                    affected_roots.insert(rid);
+                    removed_file_ids.push(fid);
+                }
+            }
+            tx.commit()?;
+        }
+
+        // 3. Remove redundant file-level tags already inherited from ancestor folders
+        if opts.remove_redundant {
+            let ctx = self.load_context(root_id)?;
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, root_id, folder_id FROM files WHERE missing = 0")?;
+            let active_files: Vec<(i64, i64, i64)> = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(stmt);
+
+            let mut to_delete: Vec<(i64, i64)> = Vec::new();
+            for (fid, rid, did) in active_files {
+                if let Some(target) = root_id {
+                    if rid != target {
+                        continue;
+                    }
+                }
+                let Some(own_tags) = ctx.file_own_tags.get(&fid) else {
+                    continue;
+                };
+                if own_tags.is_empty() {
+                    continue;
+                }
+                let mut inherited_ids: HashSet<i64> = HashSet::new();
+                if let Some(chain) = ctx.ancestors.get(&did) {
+                    for &anc in chain {
+                        if let Some(ftags) = ctx.folder_own_tags.get(&anc) {
+                            for &(tid, _) in ftags {
+                                inherited_ids.insert(tid);
+                            }
+                        }
+                    }
+                }
+                for &(tid, _) in own_tags {
+                    if inherited_ids.contains(&tid) {
+                        to_delete.push((fid, tid));
+                    }
+                }
+            }
+
+            if !to_delete.is_empty() {
+                let tx = self.conn.transaction()?;
+                for (fid, tid) in to_delete {
+                    removed_redundant_tags += tx.execute(
+                        "DELETE FROM file_tags WHERE file_id = ?1 AND tag_id = ?2",
+                        params![fid, tid],
+                    )?;
+                }
+                tx.commit()?;
+            }
+        }
+
+        // 4. Prune empty folders & unreferenced orphan tags
+        for rid in affected_roots {
+            pruned_folders += self.prune_empty_folders(rid)?;
+        }
+        if pruned_missing_files > 0 || removed_redundant_tags > 0 {
+            pruned_orphan_tags = self.conn.execute(
+                "DELETE FROM tags
+                 WHERE id NOT IN (SELECT DISTINCT tag_id FROM file_tags)
+                   AND id NOT IN (SELECT DISTINCT tag_id FROM folder_tags)",
+                [],
+            )?;
+        }
+
+        // Best-effort cleanup of stale thumbnails for pruned files
+        if let Some(tdir) = thumbs_dir {
+            for fid in removed_file_ids {
+                let thumb = tdir.join(format!("{}.jpg", fid));
+                let _ = std::fs::remove_file(thumb);
+            }
+        }
+
+        let remaining = self.check_library(root_id, false)?;
+        Ok(FixReport {
+            pruned_missing_files,
+            removed_redundant_tags,
+            pruned_folders,
+            pruned_orphan_tags,
+            remaining,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -3230,5 +3619,219 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(format!("{}-wal", path.display()));
         let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
+
+    #[test]
+    fn quick_hash_relocates_renamed_folder_and_preserves_tags() {
+        use crate::scanner::{ScanOptions, scan_directory};
+        use std::sync::Mutex;
+        use std::sync::atomic::AtomicBool;
+
+        let uniq = format!(
+            "mtag_test_reloc_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let base = std::env::temp_dir().join(&uniq);
+        let lib_dir = base.join("library");
+        let thumbs_dir = base.join("thumbs");
+        let db_path = base.join("mtag.sqlite");
+        std::fs::create_dir_all(lib_dir.join("studio_a").join("old_album")).unwrap();
+        std::fs::create_dir_all(&thumbs_dir).unwrap();
+
+        let sample_bytes = vec![0x42u8; 256 * 1024];
+        std::fs::write(
+            lib_dir.join("studio_a").join("old_album").join("clip_01.mp4"),
+            &sample_bytes,
+        )
+        .unwrap();
+
+        let db_mutex = Mutex::new(Database::open(&db_path).unwrap());
+        let cancel = AtomicBool::new(false);
+
+        let r1 = scan_directory(&db_mutex, &lib_dir, &thumbs_dir, ScanOptions::default(), &cancel, None).unwrap();
+        assert_eq!(r1.added, 1);
+
+        let (orig_file_id, old_folder_id) = {
+            let mut db = db_mutex.lock().unwrap();
+            let folders = db.list_folder_tree(Some(r1.root_id)).unwrap();
+            let album_fid = folders
+                .iter()
+                .find(|f| f.rel_path == "studio_a/old_album")
+                .unwrap()
+                .id;
+            let browse = db
+                .browse(
+                    &FileFilter {
+                        root_id: Some(r1.root_id),
+                        limit: Some(50),
+                        ..Default::default()
+                    },
+                    &thumbs_dir,
+                )
+                .unwrap();
+            let fid = browse.files[0].id;
+            db.apply_batch(&BatchOp {
+                folder_tags: vec![BatchFolderTagOp {
+                    folder_id: album_fid,
+                    add: vec!["series:demo".to_string()],
+                    remove: vec![],
+                    is_series: Some(true),
+                    source: "manual".to_string(),
+                }],
+                file_tags: vec![BatchFileTagOp {
+                    file_id: fid,
+                    add: vec!["rating:high".to_string()],
+                    remove: vec![],
+                    source: "manual".to_string(),
+                }],
+            })
+            .unwrap();
+            (fid, album_fid)
+        };
+
+        // Rename both the folder and the file on disk (no full MD5 enabled)
+        std::fs::rename(
+            lib_dir.join("studio_a").join("old_album"),
+            lib_dir.join("studio_a").join("new_album"),
+        )
+        .unwrap();
+        std::fs::rename(
+            lib_dir.join("studio_a").join("new_album").join("clip_01.mp4"),
+            lib_dir.join("studio_a").join("new_album").join("clip_renamed.mp4"),
+        )
+        .unwrap();
+
+        let r2 = scan_directory(&db_mutex, &lib_dir, &thumbs_dir, ScanOptions::default(), &cancel, None).unwrap();
+        assert_eq!(r2.added, 0);
+        assert_eq!(r2.relocated, 1);
+
+        {
+            let db = db_mutex.lock().unwrap();
+            let browse = db
+                .browse(
+                    &FileFilter {
+                        root_id: Some(r1.root_id),
+                        limit: Some(50),
+                        ..Default::default()
+                    },
+                    &thumbs_dir,
+                )
+                .unwrap();
+            assert_eq!(browse.files.len(), 1);
+            let f = &browse.files[0];
+            assert_eq!(f.id, orig_file_id);
+            assert_eq!(f.rel_path, "studio_a/new_album/clip_renamed.mp4");
+            let full_tags: HashSet<String> = f.tags.iter().map(|t| t.full.clone()).collect();
+            assert!(full_tags.contains("rating:high"));
+            assert!(full_tags.contains("series:demo"));
+
+            let folders = db.list_folder_tree(Some(r1.root_id)).unwrap();
+            assert!(!folders.iter().any(|fo| fo.id == old_folder_id));
+            let new_fo = folders
+                .iter()
+                .find(|fo| fo.rel_path == "studio_a/new_album")
+                .unwrap();
+            assert!(new_fo.is_series);
+
+            let check = db.check_library(Some(r1.root_id), false).unwrap();
+            assert_eq!(check.error_count, 0);
+            assert!(
+                !check
+                    .issues
+                    .iter()
+                    .any(|i| i.code == "missing_file" || i.code == "redundant_file_tag")
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn fix_library_prunes_missing_and_redundant_tags() {
+        use crate::scanner::{ScanOptions, scan_directory};
+        use std::sync::Mutex;
+        use std::sync::atomic::AtomicBool;
+
+        let uniq = format!(
+            "mtag_test_fix_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let base = std::env::temp_dir().join(&uniq);
+        let lib_dir = base.join("library");
+        let thumbs_dir = base.join("thumbs");
+        let db_path = base.join("mtag.sqlite");
+        std::fs::create_dir_all(lib_dir.join("cat_a")).unwrap();
+        std::fs::create_dir_all(&thumbs_dir).unwrap();
+
+        std::fs::write(lib_dir.join("cat_a").join("keep.mp4"), b"video_keep_data").unwrap();
+        std::fs::write(lib_dir.join("cat_a").join("gone.mp4"), b"video_gone_data").unwrap();
+
+        let db_mutex = Mutex::new(Database::open(&db_path).unwrap());
+        let cancel = AtomicBool::new(false);
+        let r1 = scan_directory(&db_mutex, &lib_dir, &thumbs_dir, ScanOptions::default(), &cancel, None).unwrap();
+        assert_eq!(r1.added, 2);
+
+        {
+            let mut db = db_mutex.lock().unwrap();
+            let folders = db.list_folder_tree(Some(r1.root_id)).unwrap();
+            let cat_fid = folders.iter().find(|f| f.rel_path == "cat_a").unwrap().id;
+            let browse = db
+                .browse(
+                    &FileFilter {
+                        root_id: Some(r1.root_id),
+                        limit: Some(50),
+                        ..Default::default()
+                    },
+                    &thumbs_dir,
+                )
+                .unwrap();
+            let keep_id = browse.files.iter().find(|f| f.filename == "keep.mp4").unwrap().id;
+            // Deliberately add redundant file-level tag already on folder
+            db.apply_batch(&BatchOp {
+                folder_tags: vec![BatchFolderTagOp {
+                    folder_id: cat_fid,
+                    add: vec!["group:alpha".to_string()],
+                    remove: vec![],
+                    is_series: None,
+                    source: "manual".to_string(),
+                }],
+                file_tags: vec![BatchFileTagOp {
+                    file_id: keep_id,
+                    add: vec!["group:alpha".to_string()],
+                    remove: vec![],
+                    source: "manual".to_string(),
+                }],
+            })
+            .unwrap();
+        }
+
+        // Delete gone.mp4 and rescan -> creates 1 missing_file + 1 redundant_file_tag
+        std::fs::remove_file(lib_dir.join("cat_a").join("gone.mp4")).unwrap();
+        scan_directory(&db_mutex, &lib_dir, &thumbs_dir, ScanOptions::default(), &cancel, None).unwrap();
+
+        {
+            let mut db = db_mutex.lock().unwrap();
+            let before = db.check_library(Some(r1.root_id), false).unwrap();
+            assert!(before.issues.iter().any(|i| i.code == "missing_file"));
+            assert!(before.issues.iter().any(|i| i.code == "redundant_file_tag"));
+
+            let fixed = db
+                .fix_library(Some(r1.root_id), FixOptions::default(), Some(&thumbs_dir))
+                .unwrap();
+            assert_eq!(fixed.pruned_missing_files, 1);
+            assert_eq!(fixed.removed_redundant_tags, 1);
+            assert!(!fixed.remaining.issues.iter().any(|i| i.code == "missing_file"));
+            assert!(!fixed.remaining.issues.iter().any(|i| i.code == "redundant_file_tag"));
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
