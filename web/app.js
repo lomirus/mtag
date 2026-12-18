@@ -177,15 +177,6 @@ function escapeHtml(str) {
     .replaceAll('"', "&quot;");
 }
 
-function hasActiveFilters() {
-  return Boolean(
-    state.query.trim() ||
-    state.tagsAll.length > 0 ||
-    state.tagsExclude.length > 0 ||
-    state.mode === "untagged"
-  );
-}
-
 // --- Browser History & URL state synchronization ---
 
 function buildUrlFromState() {
@@ -488,6 +479,9 @@ async function refreshMeta() {
     state.folderId = null;
     if (state.mode === "folder") state.mode = "all";
   }
+  if (state.folderId != null) {
+    expandFolderAncestors(state.folderId);
+  }
 
   if (rootChanged) {
     syncUrl({ replace: true });
@@ -547,10 +541,8 @@ async function refreshContent() {
   }
   if (state.folderId != null) {
     params.set("folder_id", String(state.folderId));
-    params.set("recursive", hasActiveFilters() ? "1" : "0");
-  } else {
-    params.set("recursive", "1");
   }
+  params.set("recursive", "1");
   if (state.query.trim()) params.set("q", state.query.trim());
   if (state.mode === "untagged") params.set("untagged", "1");
   if (state.collapseSeries) params.set("collapse_series", "1");
@@ -605,9 +597,9 @@ async function refreshContent() {
     }
   }
   if (state.selectedFolderId != null) {
-    const stillVisible =
-      state.browseData.subfolders.some((d) => d.id === state.selectedFolderId) ||
-      state.browseData.series_cards.some((s) => s.folder_id === state.selectedFolderId);
+    const stillVisible = state.browseData.series_cards.some(
+      (s) => s.folder_id === state.selectedFolderId
+    );
     if (!stillVisible) {
       state.selectedFolderId = null;
     }
@@ -632,7 +624,6 @@ async function refreshContent() {
   });
 
   const totalCount =
-    state.browseData.subfolders.length +
     state.browseData.series_cards.length +
     state.browseData.files.length;
   setStatus(t("statusCount", { total: totalCount, files: state.browseData.files.length }));
@@ -652,7 +643,6 @@ function rerenderDynamicViews() {
 
   if (state.browseData) {
     const totalCount =
-      state.browseData.subfolders.length +
       state.browseData.series_cards.length +
       state.browseData.files.length;
     setStatus(t("statusCount", { total: totalCount, files: state.browseData.files.length }));
@@ -960,14 +950,7 @@ function renderBreadcrumbs() {
       } else {
         const targetId = Number(val);
         if (prevFolderId != null && prevFolderId !== targetId) {
-          // Find the direct child of targetId along the path from prevFolderId so returning highlights it
-          let child = state.folders.find((f) => f.id === prevFolderId);
-          while (child && child.parent_id != null && child.parent_id !== targetId) {
-            child = state.folders.find((f) => f.id === child.parent_id);
-          }
-          if (child && child.parent_id === targetId) {
-            state.pendingSelection = { fileId: null, folderId: child.id };
-          }
+          state.pendingSelection = { fileId: null, folderId: prevFolderId };
         }
         enterFolder(targetId);
       }
@@ -1092,10 +1075,7 @@ function renderContentArea(targetScrollTop = 0) {
     return;
   }
 
-  const hasItems =
-    data.subfolders.length > 0 ||
-    data.series_cards.length > 0 ||
-    data.files.length > 0;
+  const hasItems = data.series_cards.length > 0 || data.files.length > 0;
 
   if (!hasItems) {
     area.innerHTML = `
@@ -1126,29 +1106,7 @@ function renderTagInlineHtml(tags, hiddenTagSet = null) {
     .join("")}</div>`;
 }
 
-function renderListRowHtml(item, showFolderOrigin, hiddenTagSet = null) {
-  if (item.kind === "folder") {
-    const d = item.v;
-    const selected = state.selectedFolderId === d.id;
-    const thumb = d.cover_file_id
-      ? `<img class="row-thumb" src="/api/thumbs/${d.cover_file_id}" alt="" loading="lazy" decoding="async" />`
-      : `<span class="row-icon">📁</span>`;
-    return `
-      <tr class="explorer-row ${selected ? "selected" : ""}" data-folder-open="${d.id}">
-        <td>
-          <div class="name-cell">
-            ${thumb}
-            <span class="truncate">${escapeHtml(d.name)}</span>
-            ${d.is_series ? `<span class="series-dot">${escapeHtml(t("seriesBadge"))}</span>` : ""}
-          </div>
-        </td>
-        <td class="muted">${escapeHtml(t("folderKind", { count: d.file_count }))}</td>
-        <td class="muted">${d.total_duration_sec > 0 ? formatDuration(d.total_duration_sec) : "-"}</td>
-        <td class="muted">${d.total_size > 0 ? formatSize(d.total_size) : "-"}</td>
-        <td class="tags-cell">${renderTagInlineHtml(d.tags, hiddenTagSet)}</td>
-      </tr>
-    `;
-  }
+function renderListRowHtml(item, hiddenTagSet = null) {
   if (item.kind === "series") {
     const s = item.v;
     const selected = state.selectedFolderId === s.folder_id;
@@ -1184,7 +1142,7 @@ function renderListRowHtml(item, showFolderOrigin, hiddenTagSet = null) {
         ? f.ext.toUpperCase()
         : "-";
   const originHtml =
-    showFolderOrigin && f.folder_name
+    f.folder_id !== state.folderId && f.folder_name
       ? `<span class="file-folder-pill" title="${escapeHtml(f.rel_path)}">${escapeHtml(f.folder_name)}</span>`
       : "";
   return `
@@ -1205,15 +1163,10 @@ function renderListRowHtml(item, showFolderOrigin, hiddenTagSet = null) {
 }
 
 function renderListView(area, data, gen, targetScrollTop) {
-  const showFolderOrigin = state.folderId == null || hasActiveFilters();
   const hiddenTagSet =
     state.hideFilteredTags && state.tagsAll.length > 0 ? new Set(state.tagsAll) : null;
   const items = [];
   let selectedIdx = -1;
-  for (const d of data.subfolders) {
-    if (state.selectedFolderId === d.id) selectedIdx = items.length;
-    items.push({ kind: "folder", v: d });
-  }
   for (const s of data.series_cards) {
     if (state.selectedFolderId === s.folder_id) selectedIdx = items.length;
     items.push({ kind: "series", v: s });
@@ -1240,7 +1193,7 @@ function renderListView(area, data, gen, targetScrollTop) {
 
   const initialHtml = [];
   for (let i = 0; i < rendered; i++) {
-    initialHtml.push(renderListRowHtml(items[i], showFolderOrigin, hiddenTagSet));
+    initialHtml.push(renderListRowHtml(items[i], hiddenTagSet));
   }
 
   area.innerHTML = `
@@ -1265,7 +1218,7 @@ function renderListView(area, data, gen, targetScrollTop) {
       const nextEnd = Math.min(items.length, rendered + LIST_CHUNK_SIZE);
       const chunk = [];
       for (let i = rendered; i < nextEnd; i++) {
-        chunk.push(renderListRowHtml(items[i], showFolderOrigin, hiddenTagSet));
+        chunk.push(renderListRowHtml(items[i], hiddenTagSet));
       }
       tbody.insertAdjacentHTML("beforeend", chunk.join(""));
       rendered = nextEnd;
@@ -1274,30 +1227,7 @@ function renderListView(area, data, gen, targetScrollTop) {
   }
 }
 
-function renderGridFolderCardHtml(item) {
-  if (item.kind === "folder") {
-    const d = item.v;
-    const selected = state.selectedFolderId === d.id;
-    const thumb = d.cover_file_id
-      ? `<img src="/api/thumbs/${d.cover_file_id}" alt="" loading="lazy" decoding="async" />`
-      : `<span class="thumb-placeholder">📁</span>`;
-    return `
-      <div class="grid-card ${selected ? "selected" : ""}" data-folder-open="${d.id}">
-        <div class="grid-thumb-wrap">
-          ${thumb}
-          <span class="thumb-corner">${escapeHtml(t("itemsUnit", { count: d.file_count }))}</span>
-        </div>
-        <div class="grid-card-body">
-          <div class="grid-card-title" title="${escapeHtml(d.name)}">${escapeHtml(d.name)}</div>
-          <div class="grid-card-meta">
-            <span>${escapeHtml(d.is_series ? t("gridSeriesFolderSubtitle") : t("gridFolderSubtitle"))}</span>
-            <span>${d.total_size > 0 ? formatSize(d.total_size) : ""}</span>
-          </div>
-        </div>
-      </div>
-    `;
-  }
-  const s = item.v;
+function renderGridSeriesCardHtml(s) {
   const selected = state.selectedFolderId === s.folder_id;
   const thumb = s.cover_file_id
     ? `<img src="/api/thumbs/${s.cover_file_id}" alt="" loading="lazy" decoding="async" />`
@@ -1348,15 +1278,10 @@ function renderGridFileCardHtml(f) {
 }
 
 function renderGridView(area, data, gen, targetScrollTop) {
-  const folderItems = [];
-  let selectedFolderIdx = -1;
-  for (const d of data.subfolders) {
-    if (state.selectedFolderId === d.id) selectedFolderIdx = folderItems.length;
-    folderItems.push({ kind: "folder", v: d });
-  }
-  for (const s of data.series_cards) {
-    if (state.selectedFolderId === s.folder_id) selectedFolderIdx = folderItems.length;
-    folderItems.push({ kind: "series", v: s });
+  const seriesItems = data.series_cards;
+  let selectedSeriesIdx = -1;
+  if (state.selectedFolderId != null) {
+    selectedSeriesIdx = seriesItems.findIndex((s) => s.folder_id === state.selectedFolderId);
   }
   const files = data.files;
   let selectedFileIdx = -1;
@@ -1366,26 +1291,26 @@ function renderGridView(area, data, gen, targetScrollTop) {
 
   const approxCols = Math.max(2, Math.floor((area.clientWidth || 800) / 190));
   const scrollNeed = targetScrollTop > 0 ? (Math.ceil(targetScrollTop / 180) + 6) * approxCols : 0;
-  const totalItems = folderItems.length + files.length;
+  const totalItems = seriesItems.length + files.length;
   const selNeed =
     selectedFileIdx >= 0
-      ? folderItems.length + selectedFileIdx + approxCols * 4
-      : selectedFolderIdx >= 0
-        ? selectedFolderIdx + approxCols * 4
+      ? seriesItems.length + selectedFileIdx + approxCols * 4
+      : selectedSeriesIdx >= 0
+        ? selectedSeriesIdx + approxCols * 4
         : 0;
   let rendered = Math.min(totalItems, Math.max(GRID_CHUNK_SIZE, scrollNeed, selNeed));
 
   const sections = [];
-  let foldersRendered = Math.min(folderItems.length, rendered);
-  let filesRendered = Math.max(0, rendered - folderItems.length);
+  let seriesRendered = Math.min(seriesItems.length, rendered);
+  let filesRendered = Math.max(0, rendered - seriesItems.length);
 
-  if (folderItems.length) {
+  if (seriesItems.length) {
     const cards = [];
-    for (let i = 0; i < foldersRendered; i++) {
-      cards.push(renderGridFolderCardHtml(folderItems[i]));
+    for (let i = 0; i < seriesRendered; i++) {
+      cards.push(renderGridSeriesCardHtml(seriesItems[i]));
     }
     sections.push(
-      `<div class="grid-section-title">${escapeHtml(t("gridFoldersSection"))}</div><div class="media-grid" id="grid-folders-wrap">${cards.join("")}</div>`
+      `<div class="grid-section-title">${escapeHtml(t("gridSeriesSection"))}</div><div class="media-grid" id="grid-series-wrap">${cards.join("")}</div>`
     );
   }
 
@@ -1394,9 +1319,10 @@ function renderGridView(area, data, gen, targetScrollTop) {
     for (let i = 0; i < filesRendered; i++) {
       cards.push(renderGridFileCardHtml(files[i]));
     }
-    sections.push(
-      `<div class="grid-section-title">${escapeHtml(t("gridFilesSection"))}</div><div class="media-grid" id="grid-files-wrap">${cards.join("")}</div>`
-    );
+    const heading = seriesItems.length
+      ? `<div class="grid-section-title">${escapeHtml(t("gridFilesSection"))}</div>`
+      : "";
+    sections.push(`${heading}<div class="media-grid" id="grid-files-wrap">${cards.join("")}</div>`);
   }
 
   area.innerHTML = sections.join("");
@@ -1405,24 +1331,27 @@ function renderGridView(area, data, gen, targetScrollTop) {
     attachLoadMoreSentinel(area, gen, () => {
       if (rendered >= totalItems) return false;
       const target = Math.min(totalItems, rendered + GRID_CHUNK_SIZE);
-      if (foldersRendered < folderItems.length) {
-        const nextFolders = Math.min(folderItems.length, target);
-        const fWrap = $("grid-folders-wrap");
-        if (fWrap) {
+      if (seriesRendered < seriesItems.length) {
+        const nextSeries = Math.min(seriesItems.length, target);
+        const sWrap = $("grid-series-wrap");
+        if (sWrap) {
           const chunk = [];
-          for (let i = foldersRendered; i < nextFolders; i++) {
-            chunk.push(renderGridFolderCardHtml(folderItems[i]));
+          for (let i = seriesRendered; i < nextSeries; i++) {
+            chunk.push(renderGridSeriesCardHtml(seriesItems[i]));
           }
-          fWrap.insertAdjacentHTML("beforeend", chunk.join(""));
+          sWrap.insertAdjacentHTML("beforeend", chunk.join(""));
         }
-        foldersRendered = nextFolders;
+        seriesRendered = nextSeries;
       }
-      const wantFiles = Math.max(0, target - folderItems.length);
+      const wantFiles = Math.max(0, target - seriesItems.length);
       if (wantFiles > filesRendered && files.length) {
         let wrap = $("grid-files-wrap");
         if (!wrap) {
           const sentinel = area.querySelector(".load-more-sentinel");
-          const html = `<div class="grid-section-title">${escapeHtml(t("gridFilesSection"))}</div><div class="media-grid" id="grid-files-wrap"></div>`;
+          const heading = seriesItems.length
+            ? `<div class="grid-section-title">${escapeHtml(t("gridFilesSection"))}</div>`
+            : "";
+          const html = `${heading}<div class="media-grid" id="grid-files-wrap"></div>`;
           if (sentinel) sentinel.insertAdjacentHTML("beforebegin", html);
           else area.insertAdjacentHTML("beforeend", html);
           wrap = $("grid-files-wrap");
@@ -1436,7 +1365,7 @@ function renderGridView(area, data, gen, targetScrollTop) {
         }
         filesRendered = wantFiles;
       }
-      rendered = foldersRendered + filesRendered;
+      rendered = seriesRendered + filesRendered;
       return rendered < totalItems;
     });
   }
@@ -1692,7 +1621,7 @@ function renderInspector() {
 
     insp.innerHTML = `
       ${coverHtml}
-      <h3 class="insp-title">📁 ${escapeHtml(folder.name)}</h3>
+      <h3 class="insp-title">${folder.is_series ? "🎞" : "📁"} ${escapeHtml(folder.name)}</h3>
       <div class="insp-actions">
         ${isSelectedItem ? `<button type="button" class="btn-primary" id="btn-folder-enter">${escapeHtml(t("enterFolderBtn"))}</button>` : ""}
         <button type="button" class="btn-ghost" id="btn-folder-reveal">${escapeHtml(t("revealFolder"))}</button>
@@ -2117,7 +2046,6 @@ function applyDimOrderLocally(order) {
   sortSummary(state.facetTags);
   for (const f of state.folders || []) sortBadges(f.tags);
   if (state.browseData) {
-    for (const d of state.browseData.subfolders || []) sortBadges(d.tags);
     for (const s of state.browseData.series_cards || []) sortBadges(s.tags);
     for (const f of state.browseData.files || []) sortBadges(f.tags);
     if (state.browseData.current_folder) sortBadges(state.browseData.current_folder.tags);
@@ -2132,9 +2060,8 @@ function refreshListTagCellsInPlace() {
   const hiddenTagSet =
     state.hideFilteredTags && state.tagsAll.length > 0 ? new Set(state.tagsAll) : null;
 
-  const folderTagsMap = new Map();
-  for (const d of state.browseData.subfolders || []) folderTagsMap.set(d.id, d.tags);
-  for (const s of state.browseData.series_cards || []) folderTagsMap.set(s.folder_id, s.tags);
+  const seriesTagsMap = new Map();
+  for (const s of state.browseData.series_cards || []) seriesTagsMap.set(s.folder_id, s.tags);
   const fileTagsMap = new Map();
   for (const f of state.browseData.files || []) fileTagsMap.set(f.id, f.tags);
 
@@ -2145,7 +2072,7 @@ function refreshListTagCellsInPlace() {
       const tags = fileTagsMap.get(Number(row.dataset.fileId));
       if (tags) cell.innerHTML = renderTagInlineHtml(tags, hiddenTagSet);
     } else if (row.dataset.folderOpen) {
-      const tags = folderTagsMap.get(Number(row.dataset.folderOpen));
+      const tags = seriesTagsMap.get(Number(row.dataset.folderOpen));
       if (tags) cell.innerHTML = renderTagInlineHtml(tags, hiddenTagSet);
     }
   });
@@ -2723,11 +2650,16 @@ function expandFolderAncestors(folderId) {
   const byId = new Map(state.folders.map((d) => [d.id, d]));
   let cur = byId.get(folderId) || null;
   let guard = 0;
+  let changed = false;
   while (cur && cur.parent_id != null && guard < 128) {
-    state.expandedFolders.add(cur.parent_id);
+    if (!state.expandedFolders.has(cur.parent_id)) {
+      state.expandedFolders.add(cur.parent_id);
+      changed = true;
+    }
     cur = byId.get(cur.parent_id) || null;
     guard += 1;
   }
+  return changed;
 }
 
 function revealFolderInTree(folderId) {
@@ -2774,7 +2706,11 @@ function enterFolder(folderId) {
   state.selectedFile = null;
   state.selectedFolderId = null;
   syncUrl({ leavingFolderId: folderId });
-  syncFolderTreeActive();
+  if (expandFolderAncestors(folderId)) {
+    renderFolderTree();
+  } else {
+    syncFolderTreeActive();
+  }
   refreshContent();
 }
 
@@ -3283,7 +3219,11 @@ function initEvents() {
     if (state.rootId !== prevRootId) {
       await refreshMeta();
     } else {
-      syncFolderTreeActive();
+      if (state.folderId != null && expandFolderAncestors(state.folderId)) {
+        renderFolderTree();
+      } else {
+        syncFolderTreeActive();
+      }
       syncTagFacetClasses();
     }
     refreshContent();

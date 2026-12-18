@@ -2270,12 +2270,11 @@ impl Database {
             .map(|s| s.trim().to_lowercase())
             .filter(|s| !s.is_empty());
 
-        let current_is_series = filter
+        let current_in_series = filter
             .folder_id
-            .and_then(|fid| ctx.folders_map.get(&fid))
-            .map(|f| f.is_series)
-            .unwrap_or(false);
-        let do_collapse = filter.collapse_series && !current_is_series;
+            .and_then(|fid| ctx.nearest_series.get(&fid).copied().flatten())
+            .is_some();
+        let do_collapse = filter.collapse_series && !current_in_series;
 
         // Single directory scan instead of N per-file NTFS stat() syscalls
         let thumb_ids = scan_existing_thumb_ids(thumbs_dir);
@@ -2675,7 +2674,7 @@ impl Database {
             || filter.untagged_only;
 
         let mut subfolders = Vec::new();
-        if !has_active_filter {
+        if !filter.recursive && !has_active_filter {
             if let Some(fid) = filter.folder_id {
                 for f in ctx.folders_map.values() {
                     if f.parent_id == Some(fid) {
@@ -3951,6 +3950,157 @@ mod tests {
             let album_topic = album.tags.iter().find(|t| t.full == "topic:alpha").unwrap();
             assert!(!album_topic.inherited);
             assert_eq!(album_topic.inherited_from_folder_id, None);
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn recursive_folder_browse_flattens_files_and_collapses_only_descendant_series() {
+        use crate::scanner::{ScanOptions, scan_directory};
+        use std::sync::Mutex;
+        use std::sync::atomic::AtomicBool;
+
+        let uniq = format!(
+            "mtag_test_flat_browse_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let base = std::env::temp_dir().join(&uniq);
+        let lib_dir = base.join("library");
+        let thumbs_dir = base.join("thumbs");
+        let db_path = base.join("mtag.sqlite");
+        std::fs::create_dir_all(lib_dir.join("cat_a").join("sub_plain")).unwrap();
+        std::fs::create_dir_all(lib_dir.join("cat_a").join("series_x").join("season_1")).unwrap();
+        std::fs::create_dir_all(&thumbs_dir).unwrap();
+        std::fs::write(lib_dir.join("cat_a").join("direct.mp4"), b"synthetic_1").unwrap();
+        std::fs::write(
+            lib_dir.join("cat_a").join("sub_plain").join("nested.mp4"),
+            b"synthetic_2",
+        )
+        .unwrap();
+        std::fs::write(
+            lib_dir
+                .join("cat_a")
+                .join("series_x")
+                .join("season_1")
+                .join("ep01.mp4"),
+            b"synthetic_3",
+        )
+        .unwrap();
+        std::fs::write(
+            lib_dir
+                .join("cat_a")
+                .join("series_x")
+                .join("season_1")
+                .join("ep02.mp4"),
+            b"synthetic_4",
+        )
+        .unwrap();
+
+        let db_mutex = Mutex::new(Database::open(&db_path).unwrap());
+        let cancel = AtomicBool::new(false);
+        let scan = scan_directory(
+            &db_mutex,
+            &lib_dir,
+            &thumbs_dir,
+            ScanOptions::default(),
+            &cancel,
+            None,
+        )
+        .unwrap();
+
+        {
+            let db = db_mutex.lock().unwrap();
+            let folders = db.list_folder_tree(Some(scan.root_id)).unwrap();
+            let cat_id = folders.iter().find(|f| f.rel_path == "cat_a").unwrap().id;
+            let series_id = folders
+                .iter()
+                .find(|f| f.rel_path == "cat_a/series_x")
+                .unwrap()
+                .id;
+            let season_id = folders
+                .iter()
+                .find(|f| f.rel_path == "cat_a/series_x/season_1")
+                .unwrap()
+                .id;
+            db.set_folder_series(series_id, true).unwrap();
+            db.set_folder_series(season_id, false).unwrap();
+
+            // Parent folder (recursive + collapse): no subfolders, descendant series collapsed, plain files flattened
+            let res_cat = db
+                .browse(
+                    &FileFilter {
+                        root_id: Some(scan.root_id),
+                        folder_id: Some(cat_id),
+                        recursive: true,
+                        collapse_series: true,
+                        ..Default::default()
+                    },
+                    &thumbs_dir,
+                )
+                .unwrap();
+            assert!(res_cat.subfolders.is_empty());
+            assert_eq!(res_cat.series_cards.len(), 1);
+            assert_eq!(res_cat.series_cards[0].folder_id, series_id);
+            assert_eq!(res_cat.series_cards[0].episode_count, 2);
+            let mut file_names: Vec<&str> = res_cat.files.iter().map(|f| f.filename.as_str()).collect();
+            file_names.sort();
+            assert_eq!(file_names, vec!["direct.mp4", "nested.mp4"]);
+
+            // Parent folder (recursive + uncollapsed): all 4 files flattened, no series cards or subfolders
+            let res_cat_flat = db
+                .browse(
+                    &FileFilter {
+                        root_id: Some(scan.root_id),
+                        folder_id: Some(cat_id),
+                        recursive: true,
+                        collapse_series: false,
+                        ..Default::default()
+                    },
+                    &thumbs_dir,
+                )
+                .unwrap();
+            assert!(res_cat_flat.subfolders.is_empty());
+            assert!(res_cat_flat.series_cards.is_empty());
+            assert_eq!(res_cat_flat.files.len(), 4);
+
+            // Entering the series folder shows its nested episodes flattened
+            let res_series = db
+                .browse(
+                    &FileFilter {
+                        root_id: Some(scan.root_id),
+                        folder_id: Some(series_id),
+                        recursive: true,
+                        collapse_series: true,
+                        ..Default::default()
+                    },
+                    &thumbs_dir,
+                )
+                .unwrap();
+            assert!(res_series.subfolders.is_empty());
+            assert!(res_series.series_cards.is_empty());
+            assert_eq!(res_series.files.len(), 2);
+
+            // Entering a non-series subfolder inside a series must NOT collapse back into its ancestor series
+            let res_season = db
+                .browse(
+                    &FileFilter {
+                        root_id: Some(scan.root_id),
+                        folder_id: Some(season_id),
+                        recursive: true,
+                        collapse_series: true,
+                        ..Default::default()
+                    },
+                    &thumbs_dir,
+                )
+                .unwrap();
+            assert!(res_season.subfolders.is_empty());
+            assert!(res_season.series_cards.is_empty());
+            assert_eq!(res_season.files.len(), 2);
         }
 
         let _ = std::fs::remove_dir_all(&base);
