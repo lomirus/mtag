@@ -510,6 +510,24 @@ body.resizing * {
   font-weight: 500;
 }
 
+.tree-row.just-located {
+  animation: locate-pulse 1.35s ease;
+}
+
+@keyframes locate-pulse {
+  0% {
+    box-shadow: 0 0 0 2px var(--accent);
+    background: var(--accent-soft);
+  }
+  70% {
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.25);
+    background: var(--bg-selected);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
 .tree-caret {
   width: 16px;
   height: 16px;
@@ -1150,6 +1168,40 @@ body.resizing * {
   word-break: break-all;
 }
 
+.insp-path-value {
+  line-height: 1.5;
+}
+
+.insp-path-link {
+  border: none;
+  background: none;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 2px;
+  word-break: break-all;
+  transition: color 0.12s, text-decoration-color 0.12s;
+}
+
+.insp-path-link:hover {
+  color: var(--accent);
+  text-decoration-color: var(--accent);
+}
+
+.insp-path-sep {
+  color: var(--text-muted);
+  margin: 0 2px;
+}
+
+.insp-path-leaf {
+  color: var(--text-secondary);
+}
+
 .insp-section-title {
   font-size: 11px;
   font-weight: 600;
@@ -1178,6 +1230,50 @@ body.resizing * {
 
 .tag-removable.inherited {
   border-style: dashed;
+}
+
+.tag-removable.tag-locate-btn {
+  font-family: inherit;
+  line-height: inherit;
+  cursor: pointer;
+  transition: border-color 0.12s, box-shadow 0.12s, filter 0.12s;
+}
+
+.tag-removable.tag-locate-btn:hover {
+  border-style: solid;
+  border-color: var(--tone-dot, var(--accent));
+  filter: brightness(0.97);
+}
+
+.tag-removable.tag-locate-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tag-inherited-meta {
+  font-size: 10px;
+  opacity: 0.72;
+  white-space: nowrap;
+}
+
+.tag-removable.tag-locate-btn:hover .tag-inherited-meta {
+  opacity: 1;
+}
+
+.tag-removable.just-located {
+  animation: tag-locate-pulse 1.5s ease;
+}
+
+@keyframes tag-locate-pulse {
+  0% {
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+  70% {
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.22);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
 }
 
 .tag-removable button {

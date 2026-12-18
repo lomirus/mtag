@@ -37,6 +37,7 @@ const state = {
   selectedFileId: null,
   selectedFile: null,
   selectedFolderId: null,
+  highlightFolderTagId: null,
   playingFileId: null,
   editingRootId: null,
 
@@ -238,7 +239,7 @@ function loadViewPrefs() {
   $("btn-view-grid").classList.toggle("active", state.view === "grid");
 }
 
-function syncUrl({ replace = false, leavingFolderId = null } = {}) {
+function syncUrl({ replace = false, leavingFolderId = null, prevSelection = null } = {}) {
   const target = buildUrlFromState();
   const current = window.location.pathname + window.location.search;
   if (current === target) return;
@@ -250,10 +251,13 @@ function syncUrl({ replace = false, leavingFolderId = null } = {}) {
     if (contentEl) {
       state.scrollMemory.set(state.navKey, contentEl.scrollTop);
     }
-    state.selectionMemory.set(state.navKey, {
-      fileId: leavingFolderId != null ? null : state.selectedFileId,
-      folderId: leavingFolderId != null ? leavingFolderId : state.selectedFolderId,
-    });
+    state.selectionMemory.set(
+      state.navKey,
+      prevSelection || {
+        fileId: leavingFolderId != null ? null : state.selectedFileId,
+        folderId: leavingFolderId != null ? leavingFolderId : state.selectedFolderId,
+      }
+    );
     const nextKey = `nav_${++state.navSeq}`;
     state.navKey = nextKey;
     state.pendingScrollTop = 0;
@@ -1486,6 +1490,83 @@ function initContentDelegation() {
 
 // --- Right property inspector ---
 
+function renderInspectorPathHtml(folderId, fallbackPath, { leafFileName = null, linkLastFolder = false } = {}) {
+  const byId = new Map(state.folders.map((d) => [d.id, d]));
+  const chain = [];
+  let cur = byId.get(folderId) || null;
+  let guard = 0;
+  while (cur && guard < 128) {
+    if (cur.rel_path) {
+      chain.push(cur);
+    }
+    cur = cur.parent_id != null ? byId.get(cur.parent_id) || null : null;
+    guard += 1;
+  }
+  chain.reverse();
+
+  if (!chain.length) {
+    if (leafFileName) return escapeHtml(leafFileName);
+    return escapeHtml(fallbackPath || "/");
+  }
+
+  const parts = chain.map((d, idx) => {
+    const clickable = Boolean(leafFileName) || idx < chain.length - 1 || linkLastFolder;
+    if (clickable) {
+      return `<button type="button" class="insp-path-link" data-locate-folder="${d.id}" title="${escapeHtml(
+        t("locateFolderSegmentTitle", { folder: d.name })
+      )}">${escapeHtml(d.name)}</button>`;
+    }
+    return `<span>${escapeHtml(d.name)}</span>`;
+  });
+  if (leafFileName) {
+    parts.push(`<span class="insp-path-leaf">${escapeHtml(leafFileName)}</span>`);
+  }
+  return parts.join(`<span class="insp-path-sep">/</span>`);
+}
+
+function renderInspectorTagPill(tag, { rmAttr, highlightTagId = null }) {
+  const toneCls = getDimToneClass(tag.dimension);
+  if (tag.inherited) {
+    const srcFolderId = tag.inherited_from_folder_id;
+    const srcFolderName = tag.inherited_from_folder_name || "";
+    if (srcFolderId != null) {
+      const title = srcFolderName
+        ? t("inheritedFromLocateTitle", { folder: srcFolderName })
+        : t("inheritedLocateTitle");
+      return `
+        <button type="button" class="tag-removable ${toneCls} inherited tag-locate-btn" data-locate-folder="${srcFolderId}" data-locate-tag="${tag.id}" title="${escapeHtml(title)}">
+          <span>${escapeHtml(tag.full)}</span>
+          <span class="tag-inherited-meta">${escapeHtml(t("inheritedBadge"))} ↗</span>
+        </button>
+      `;
+    }
+    return `
+      <span class="tag-removable ${toneCls} inherited" title="${escapeHtml(t("inheritedTitle"))}">
+        <span>${escapeHtml(tag.full)}</span>
+        <span class="tag-inherited-meta">${escapeHtml(t("inheritedBadge"))}</span>
+      </span>
+    `;
+  }
+  const highlightCls = highlightTagId != null && highlightTagId === tag.id ? " just-located" : "";
+  return `
+    <span class="tag-removable ${toneCls}${highlightCls}" title="${escapeHtml(t("tagSourceTitle", { source: tag.source }))}">
+      <span>${escapeHtml(tag.full)}</span>
+      <button type="button" ${rmAttr}="${tag.id}" title="${escapeHtml(t("removeTagTitle"))}">&times;</button>
+    </span>
+  `;
+}
+
+function bindInspectorLocateLinks(insp) {
+  insp.querySelectorAll("[data-locate-folder]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const targetFid = Number(el.dataset.locateFolder);
+      if (!Number.isFinite(targetFid)) return;
+      const tagId = el.dataset.locateTag ? Number(el.dataset.locateTag) : null;
+      locateFolder(targetFid, { highlightTagId: tagId });
+    });
+  });
+}
+
 function renderInspector() {
   const insp = $("inspector");
 
@@ -1496,17 +1577,9 @@ function renderInspector() {
       ? `<img src="/api/thumbs/${f.id}" alt="" />`
       : `<span class="thumb-placeholder">${f.media_type === "audio" ? "♪" : "▶"}</span>`;
     const tagPills = f.tags.length
-      ? f.tags
-          .map(
-            (tag) => `
-          <span class="tag-removable ${getDimToneClass(tag.dimension)} ${tag.inherited ? "inherited" : ""}" title="${escapeHtml(tag.inherited ? t("inheritedTitle") : t("tagSourceTitle", { source: tag.source }))}">
-            <span>${escapeHtml(tag.full)}</span>
-            ${tag.inherited ? `<span style="font-size:10px;opacity:0.75;">${escapeHtml(t("inheritedBadge"))}</span>` : `<button type="button" data-rm-file-tag="${tag.id}" title="${escapeHtml(t("removeTagTitle"))}">&times;</button>`}
-          </span>
-        `
-          )
-          .join("")
+      ? f.tags.map((tag) => renderInspectorTagPill(tag, { rmAttr: "data-rm-file-tag" })).join("")
       : `<span class="muted" style="font-size:12px;">${escapeHtml(t("noFileTags"))}</span>`;
+    const pathHtml = renderInspectorPathHtml(f.folder_id, f.rel_path, { leafFileName: f.filename });
 
     insp.innerHTML = `
       <div class="insp-preview" id="insp-play-trigger" title="${escapeHtml(t("previewPlayTitle"))}">${preview}</div>
@@ -1514,7 +1587,8 @@ function renderInspector() {
       <div class="insp-actions">
         <button type="button" class="btn-primary" id="btn-insp-play">${escapeHtml(t("previewPlay"))}</button>
         <button type="button" class="btn-ghost" id="btn-insp-open">${escapeHtml(t("openSystem"))}</button>
-        <button type="button" class="btn-ghost" id="btn-insp-folder">${escapeHtml(t("openFileFolder"))}</button>
+        <button type="button" class="btn-ghost" id="btn-insp-locate-folder" title="${escapeHtml(t("locateFolderTitle"))}">${escapeHtml(t("locateFolderBtn"))}</button>
+        <button type="button" class="btn-ghost" id="btn-insp-folder" title="${escapeHtml(t("openFileFolderTitle"))}">${escapeHtml(t("openFileFolder"))}</button>
       </div>
       <div>
         <div class="insp-section-title">${escapeHtml(t("fileProps"))}</div>
@@ -1525,7 +1599,7 @@ function renderInspector() {
           <span class="insp-k">${escapeHtml(t("propSize"))}</span><span class="insp-v">${formatSize(f.size)}</span>
           <span class="insp-k">${escapeHtml(t("propCodec"))}</span><span class="insp-v">${escapeHtml([f.video_codec, f.audio_codec].filter(Boolean).join(" / ") || "-")}</span>
           <span class="insp-k">${escapeHtml(t("propMd5"))}</span><span class="insp-v mono">${escapeHtml(f.md5 || t("propMd5Uncomputed"))}</span>
-          <span class="insp-k">${escapeHtml(t("propPath"))}</span><span class="insp-v">${escapeHtml(f.rel_path)}</span>
+          <span class="insp-k">${escapeHtml(t("propPath"))}</span><span class="insp-v insp-path-value">${pathHtml}</span>
         </div>
       </div>
       <div>
@@ -1548,7 +1622,9 @@ function renderInspector() {
     $("insp-play-trigger").addEventListener("click", () => openPlayerModal(f.id));
     $("btn-insp-play").addEventListener("click", () => openPlayerModal(f.id));
     $("btn-insp-open").addEventListener("click", () => api(`/api/files/${f.id}/open`, { method: "POST" }));
+    $("btn-insp-locate-folder").addEventListener("click", () => locateFolder(f.folder_id));
     $("btn-insp-folder").addEventListener("click", () => api(`/api/files/${f.id}/reveal`, { method: "POST" }));
+    bindInspectorLocateLinks(insp);
 
     insp.querySelectorAll("[data-rm-file-tag]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -1589,18 +1665,20 @@ function renderInspector() {
     const coverHtml = coverId
       ? `<div class="insp-preview" id="insp-folder-enter-preview"><img src="/api/thumbs/${coverId}" alt="" /></div>`
       : "";
+    const highlightTagId = !isSelectedItem ? state.highlightFolderTagId : null;
+    if (!isSelectedItem && state.highlightFolderTagId != null) {
+      state.highlightFolderTagId = null;
+    }
     const tagPills = folder.tags.length
       ? folder.tags
-          .map(
-            (tag) => `
-          <span class="tag-removable ${getDimToneClass(tag.dimension)} ${tag.inherited ? "inherited" : ""}">
-            <span>${escapeHtml(tag.full)}</span>
-            ${tag.inherited ? `<span style="font-size:10px;opacity:0.75;">${escapeHtml(t("inheritedBadge"))}</span>` : `<button type="button" data-rm-folder-tag="${tag.id}">&times;</button>`}
-          </span>
-        `
+          .map((tag) =>
+            renderInspectorTagPill(tag, { rmAttr: "data-rm-folder-tag", highlightTagId })
           )
           .join("")
       : `<span class="muted" style="font-size:12px;">${escapeHtml(t("noFolderTags"))}</span>`;
+    const pathHtml = renderInspectorPathHtml(folder.id, folder.rel_path || "/", {
+      linkLastFolder: isSelectedItem,
+    });
 
     const hasSubfolders = state.folders.some((d) => d.parent_id === folder.id);
     const childrenSeriesControls = hasSubfolders
@@ -1625,7 +1703,7 @@ function renderInspector() {
           <span class="insp-k">${escapeHtml(t("propId"))}</span><span class="insp-v mono">#${folder.id}</span>
           <span class="insp-k">${escapeHtml(t("colSize"))}</span><span class="insp-v">${totalSize > 0 ? formatSize(totalSize) : t("itemsUnit", { count: folder.file_count })}</span>
           ${totalDur > 0 ? `<span class="insp-k">${escapeHtml(t("propDuration"))}</span><span class="insp-v">${formatDuration(totalDur)}</span>` : ""}
-          <span class="insp-k">${escapeHtml(t("propPath"))}</span><span class="insp-v">${escapeHtml(folder.rel_path || "/")}</span>
+          <span class="insp-k">${escapeHtml(t("propPath"))}</span><span class="insp-v insp-path-value">${pathHtml}</span>
         </div>
       </div>
       <div>
@@ -1663,6 +1741,7 @@ function renderInspector() {
     $("btn-folder-reveal").addEventListener("click", () =>
       api(`/api/folders/${folder.id}/reveal`, { method: "POST" })
     );
+    bindInspectorLocateLinks(insp);
     $("chk-folder-series").addEventListener("change", async (e) => {
       await api(`/api/folders/${folder.id}/series`, {
         method: "POST",
@@ -2586,6 +2665,9 @@ function renderCheckModal() {
       state.folderId = issue.folder_id ?? null;
       state.pendingSelection = { fileId: issue.file_id, folderId: null };
       syncUrl();
+      if (issue.folder_id != null) {
+        revealFolderInTree(issue.folder_id);
+      }
       await refreshContent();
     });
   });
@@ -2636,6 +2718,54 @@ async function runLibraryCheck({ openModal = true, verifyDisk = false } = {}) {
 }
 
 // --- Navigation & filter actions ---
+
+function expandFolderAncestors(folderId) {
+  const byId = new Map(state.folders.map((d) => [d.id, d]));
+  let cur = byId.get(folderId) || null;
+  let guard = 0;
+  while (cur && cur.parent_id != null && guard < 128) {
+    state.expandedFolders.add(cur.parent_id);
+    cur = byId.get(cur.parent_id) || null;
+    guard += 1;
+  }
+}
+
+function revealFolderInTree(folderId) {
+  expandFolderAncestors(folderId);
+  renderFolderTree();
+  const row = document.querySelector(`#folder-tree .tree-row[data-fid="${folderId}"]`);
+  if (!row) return;
+  row.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  row.classList.remove("just-located");
+  // Force reflow so repeated locates retrigger the pulse animation
+  void row.offsetWidth;
+  row.classList.add("just-located");
+  row.addEventListener("animationend", () => row.classList.remove("just-located"), { once: true });
+}
+
+function locateFolder(folderId, { highlightTagId = null, clearFilters = true } = {}) {
+  if (folderId == null) return;
+  const prevSelection = {
+    fileId: state.selectedFileId,
+    folderId: state.selectedFolderId,
+  };
+  if (clearFilters) {
+    state.query = "";
+    $("search-input").value = "";
+    state.tagsAll = [];
+    state.tagsExclude = [];
+  }
+  state.mode = "folder";
+  state.folderId = folderId;
+  state.selectedFileId = null;
+  state.selectedFile = null;
+  state.selectedFolderId = null;
+  state.highlightFolderTagId = highlightTagId;
+  syncUrl({ prevSelection });
+  revealFolderInTree(folderId);
+  syncTagFacetClasses();
+  refreshContent();
+}
 
 function enterFolder(folderId) {
   state.mode = "folder";
