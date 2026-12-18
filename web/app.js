@@ -266,13 +266,6 @@ function initEvents() {
     } catch {}
   });
 
-  $("select-dblclick").addEventListener("change", async (e) => {
-    state.doubleClickAction = e.target.value === "system" ? "system" : "web";
-    try {
-      await saveSettingsToServer();
-    } catch {}
-  });
-
   $("chk-hide-filtered-tags").addEventListener("change", async (e) => {
     state.hideFilteredTags = Boolean(e.target.checked);
     refreshListTagCellsInPlace();
@@ -331,11 +324,6 @@ function initEvents() {
   $("btn-close-player").addEventListener("click", closePlayerModal);
   $("modal-player").addEventListener("click", (e) => {
     if (e.target === $("modal-player")) closePlayerModal();
-  });
-  $("btn-player-system").addEventListener("click", () => {
-    if (state.playingFileId != null) {
-      api(`/api/files/${state.playingFileId}/open`, { method: "POST" });
-    }
   });
 
   document.addEventListener("keydown", (e) => {

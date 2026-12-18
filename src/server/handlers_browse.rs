@@ -2,10 +2,24 @@ use super::{AppState, err_response};
 use crate::db::FileFilter;
 use crate::opener::{open_with_system, reveal_in_explorer};
 use axum::Json;
-use axum::extract::{Path as AxumPath, RawQuery, State};
+use axum::extract::{ConnectInfo, Path as AxumPath, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
+use std::net::SocketAddr;
+
+/// System open / reveal actions run on the host machine, so they only make sense
+/// when the browser itself is on the host (loopback peer).
+fn is_loopback_peer(peer: &SocketAddr) -> bool {
+    peer.ip().to_canonical().is_loopback()
+}
+
+fn local_only_response() -> Response {
+    err_response(
+        StatusCode::FORBIDDEN,
+        "Opening files on the host is only available from the local machine",
+    )
+}
 
 pub(super) fn parse_root_id_query(raw_q: Option<&str>) -> Option<i64> {
     let q = raw_q?;
@@ -267,8 +281,12 @@ pub(super) async fn api_remove_file_tag(
 
 pub(super) async fn api_open_file(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     AxumPath(id): AxumPath<i64>,
 ) -> Response {
+    if !is_loopback_peer(&peer) {
+        return local_only_response();
+    }
     let abs = {
         let db = state.db.lock().unwrap();
         db.get_file_abs_path(id)
@@ -285,8 +303,12 @@ pub(super) async fn api_open_file(
 
 pub(super) async fn api_reveal_file(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     AxumPath(id): AxumPath<i64>,
 ) -> Response {
+    if !is_loopback_peer(&peer) {
+        return local_only_response();
+    }
     let abs = {
         let db = state.db.lock().unwrap();
         db.get_file_abs_path(id)
@@ -303,8 +325,12 @@ pub(super) async fn api_reveal_file(
 
 pub(super) async fn api_reveal_folder(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     AxumPath(id): AxumPath<i64>,
 ) -> Response {
+    if !is_loopback_peer(&peer) {
+        return local_only_response();
+    }
     let abs = {
         let db = state.db.lock().unwrap();
         db.get_folder_abs_path(id)

@@ -9,7 +9,6 @@ export const state = {
   sortBy: "episode",
   sortDir: "asc",
   view: "list", // list | grid
-  doubleClickAction: "web", // web | system
   hideFilteredTags: false,
   lanShare: false,
   networkInfo: null,

@@ -6,10 +6,11 @@ import {
   formatDuration,
   formatSize,
   getDimToneClass,
+  isLocalBrowserHost,
   splitTagInput,
 } from "./utils.js";
 import { enterFolder, locateFolder, refreshAll } from "./actions.js";
-import { openPlayerModal } from "./player.js";
+import { activateFile } from "./player.js";
 
 function renderInspectorPathHtml(
   folderId,
@@ -106,14 +107,22 @@ export function renderInspector() {
       : `<span class="muted" style="font-size:12px;">${escapeHtml(t("noFileTags"))}</span>`;
     const pathHtml = renderInspectorPathHtml(f.folder_id, f.rel_path, { leafFileName: f.filename });
 
+    const isLocal = isLocalBrowserHost();
+    const triggerTitle = isLocal ? t("openSystem") : t("previewPlayTitle");
+    const primaryAction = isLocal
+      ? `<button type="button" class="btn-primary" id="btn-insp-activate">${escapeHtml(t("openSystem"))}</button>`
+      : `<button type="button" class="btn-primary" id="btn-insp-activate">${escapeHtml(t("previewPlay"))}</button>`;
+    const revealAction = isLocal
+      ? `<button type="button" class="btn-ghost" id="btn-insp-folder" title="${escapeHtml(t("openFileFolderTitle"))}">${escapeHtml(t("openFileFolder"))}</button>`
+      : "";
+
     insp.innerHTML = `
-      <div class="insp-preview" id="insp-play-trigger" title="${escapeHtml(t("previewPlayTitle"))}">${preview}</div>
+      <div class="insp-preview" id="insp-play-trigger" title="${escapeHtml(triggerTitle)}">${preview}</div>
       <h3 class="insp-title">${escapeHtml(f.filename)}</h3>
       <div class="insp-actions">
-        <button type="button" class="btn-primary" id="btn-insp-play">${escapeHtml(t("previewPlay"))}</button>
-        <button type="button" class="btn-ghost" id="btn-insp-open">${escapeHtml(t("openSystem"))}</button>
+        ${primaryAction}
         <button type="button" class="btn-ghost" id="btn-insp-locate-folder" title="${escapeHtml(t("locateFolderTitle"))}">${escapeHtml(t("locateFolderBtn"))}</button>
-        <button type="button" class="btn-ghost" id="btn-insp-folder" title="${escapeHtml(t("openFileFolderTitle"))}">${escapeHtml(t("openFileFolder"))}</button>
+        ${revealAction}
       </div>
       <div>
         <div class="insp-section-title">${escapeHtml(t("fileProps"))}</div>
@@ -144,11 +153,12 @@ export function renderInspector() {
       </div>
     `;
 
-    $("insp-play-trigger").addEventListener("click", () => openPlayerModal(f.id));
-    $("btn-insp-play").addEventListener("click", () => openPlayerModal(f.id));
-    $("btn-insp-open").addEventListener("click", () => api(`/api/files/${f.id}/open`, { method: "POST" }));
+    $("insp-play-trigger").addEventListener("click", () => activateFile(f.id));
+    $("btn-insp-activate").addEventListener("click", () => activateFile(f.id));
     $("btn-insp-locate-folder").addEventListener("click", () => locateFolder(f.folder_id));
-    $("btn-insp-folder").addEventListener("click", () => api(`/api/files/${f.id}/reveal`, { method: "POST" }));
+    if ($("btn-insp-folder")) {
+      $("btn-insp-folder").addEventListener("click", () => api(`/api/files/${f.id}/reveal`, { method: "POST" }));
+    }
     bindInspectorLocateLinks(insp);
 
     insp.querySelectorAll("[data-rm-file-tag]").forEach((btn) => {
@@ -220,7 +230,7 @@ export function renderInspector() {
       <h3 class="insp-title">${folder.is_series ? "🎞" : "📁"} ${escapeHtml(folder.name)}</h3>
       <div class="insp-actions">
         ${isSelectedItem ? `<button type="button" class="btn-primary" id="btn-folder-enter">${escapeHtml(t("enterFolderBtn"))}</button>` : ""}
-        <button type="button" class="btn-ghost" id="btn-folder-reveal">${escapeHtml(t("revealFolder"))}</button>
+        ${isLocalBrowserHost() ? `<button type="button" class="btn-ghost" id="btn-folder-reveal">${escapeHtml(t("revealFolder"))}</button>` : ""}
       </div>
       <div>
         <div class="insp-section-title">${escapeHtml(t("fileProps"))}</div>
@@ -263,9 +273,11 @@ export function renderInspector() {
       $("insp-folder-enter-preview").addEventListener("click", () => enterFolder(folder.id));
     }
 
-    $("btn-folder-reveal").addEventListener("click", () =>
-      api(`/api/folders/${folder.id}/reveal`, { method: "POST" })
-    );
+    if ($("btn-folder-reveal")) {
+      $("btn-folder-reveal").addEventListener("click", () =>
+        api(`/api/folders/${folder.id}/reveal`, { method: "POST" })
+      );
+    }
     bindInspectorLocateLinks(insp);
     $("chk-folder-series").addEventListener("change", async (e) => {
       await api(`/api/folders/${folder.id}/series`, {

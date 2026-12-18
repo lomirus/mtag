@@ -20,9 +20,6 @@ export async function loadSettings() {
     if (s?.language) {
       setLang(s.language);
     }
-    if (s?.double_click_action === "system" || s?.double_click_action === "web") {
-      state.doubleClickAction = s.double_click_action;
-    }
     if (typeof s?.hide_filtered_tags === "boolean") {
       state.hideFilteredTags = s.hide_filtered_tags;
     }
@@ -56,7 +53,6 @@ export async function saveSettingsToServer() {
     method: "PUT",
     body: JSON.stringify({
       language: getLang(),
-      double_click_action: state.doubleClickAction,
       hide_filtered_tags: state.hideFilteredTags,
       lan_share: state.lanShare,
     }),
@@ -109,10 +105,6 @@ export function syncSettingsControls() {
       ).join("");
     }
     sel.value = getLang();
-  }
-  const dbl = $("select-dblclick");
-  if (dbl) {
-    dbl.value = state.doubleClickAction;
   }
   const hideFiltered = $("chk-hide-filtered-tags");
   if (hideFiltered) {

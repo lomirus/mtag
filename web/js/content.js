@@ -1,9 +1,9 @@
 import { t } from "/i18n.js";
 import { $, state } from "./state.js";
-import { api, escapeHtml, formatDuration, formatSize, getDimToneClass } from "./utils.js";
+import { escapeHtml, formatDuration, formatSize, getDimToneClass } from "./utils.js";
 import { syncUrl } from "./url_state.js";
 import { enterFolder, refreshContent, selectFile, selectFolder } from "./actions.js";
-import { openPlayerModal } from "./player.js";
+import { activateFile } from "./player.js";
 import { openScanModal } from "./scan.js";
 
 const LIST_CHUNK_SIZE = 150;
@@ -420,12 +420,7 @@ export function initContentDelegation() {
     }
     const fileEl = e.target.closest("[data-file-id]");
     if (fileEl) {
-      const fid = Number(fileEl.dataset.fileId);
-      if (state.doubleClickAction === "system") {
-        api(`/api/files/${fid}/open`, { method: "POST" });
-      } else {
-        openPlayerModal(fid);
-      }
+      activateFile(Number(fileEl.dataset.fileId));
     }
   });
 }

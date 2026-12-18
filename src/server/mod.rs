@@ -200,7 +200,12 @@ pub async fn run_server(
         let ctrl_c_triggered_sig = ctrl_c_triggered.clone();
         let (force_abort_tx, mut force_abort_rx) = tokio::sync::oneshot::channel::<()>();
 
-        let server_fut = axum::serve(listener, app.clone()).with_graceful_shutdown(async move {
+        let server_fut = axum::serve(
+            listener,
+            app.clone()
+                .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
             tokio::select! {
                 _ = rx_ctrl_c.changed() => {
                     ctrl_c_triggered_sig.store(true, Ordering::SeqCst);

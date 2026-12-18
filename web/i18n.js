@@ -134,15 +134,9 @@ const DICT = {
     startScan: "Start Scan",
     scanning: "Scanning…",
 
-    playerOpenSystem: "Open in System Player",
-
     settingsModalTitle: "Settings",
     settingsLanguage: "Interface Language",
     settingsLanguageDesc: "Applies immediately and is saved to your local mtag database.",
-    settingsDblClick: "Double-Click File Action",
-    settingsDblClickDesc: "Choose what happens when you double-click a file in the list or grid.",
-    settingsDblClickWeb: "Preview in browser",
-    settingsDblClickSystem: "Open in system player",
     settingsHideFilteredTags: "Hide active filter tags in list",
     settingsHideFilteredTagsDesc: "When filtering by tags, omit those already-matched tags from each row in the list (full tags remain in the inspector).",
     settingsLanShare: "LAN Sharing (allow access from other devices)",
@@ -328,15 +322,9 @@ const DICT = {
     startScan: "开始扫描",
     scanning: "扫描中…",
 
-    playerOpenSystem: "本机播放器打开",
-
     settingsModalTitle: "设置",
     settingsLanguage: "界面语言",
     settingsLanguageDesc: "切换后立即生效，并保存在本地 mtag 数据库中。",
-    settingsDblClick: "双击文件打开方式",
-    settingsDblClickDesc: "设置双击列表或网格中的文件时默认执行的操作。",
-    settingsDblClickWeb: "在网页内预览播放",
-    settingsDblClickSystem: "使用本机程序打开",
     settingsHideFilteredTags: "列表中隐藏已筛选的标签",
     settingsHideFilteredTagsDesc: "按标签筛选时，列表中不再重复显示当前已选中的筛选标签（详情面板仍保留完整标签）。",
     settingsLanShare: "局域网共享（允许同局域网设备访问）",
@@ -522,15 +510,9 @@ const DICT = {
     startScan: "開始掃描",
     scanning: "掃描中…",
 
-    playerOpenSystem: "以本機播放器開啟",
-
     settingsModalTitle: "設定",
     settingsLanguage: "介面語言",
     settingsLanguageDesc: "切換後立即套用，並儲存於本機 mtag 資料庫中。",
-    settingsDblClick: "雙擊檔案開啟方式",
-    settingsDblClickDesc: "設定雙擊清單或格狀檢視中的檔案時預設執行的操作。",
-    settingsDblClickWeb: "在網頁內預覽播放",
-    settingsDblClickSystem: "使用本機程式開啟",
     settingsHideFilteredTags: "清單中隱藏已篩選的標籤",
     settingsHideFilteredTagsDesc: "依標籤篩選時，清單中不再重複顯示目前已選取的篩選標籤（詳情面板仍保留完整標籤）。",
     settingsLanShare: "區域網路共享（允許同區網裝置存取）",
