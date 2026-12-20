@@ -3,7 +3,6 @@ import { $, state } from "/js/state.js";
 import { api, setStatus } from "/js/utils.js";
 import {
   applyStateFromUrl,
-  expandFolderAncestors,
   loadViewPrefs,
   syncCollapseButton,
   syncUrl,
@@ -16,7 +15,7 @@ import {
   rerenderDynamicViews,
   switchRoot,
 } from "/js/actions.js";
-import { renderFolderTree, syncFolderTreeActive, syncTagFacetClasses } from "/js/sidebar.js";
+import { syncFolderTreeActive, syncTagFacetClasses } from "/js/sidebar.js";
 import {
   initContentDelegation,
   refreshListTagCellsInPlace,
@@ -132,11 +131,7 @@ function initEvents() {
     if (state.rootId !== prevRootId) {
       await refreshMeta();
     } else {
-      if (state.folderId != null && expandFolderAncestors(state.folderId)) {
-        renderFolderTree();
-      } else {
-        syncFolderTreeActive();
-      }
+      syncFolderTreeActive();
       syncTagFacetClasses();
     }
     refreshContent();

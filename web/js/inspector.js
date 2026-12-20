@@ -230,6 +230,7 @@ export function renderInspector() {
       <h3 class="insp-title">${folder.is_series ? "🎞" : "📁"} ${escapeHtml(folder.name)}</h3>
       <div class="insp-actions">
         ${isSelectedItem ? `<button type="button" class="btn-primary" id="btn-folder-enter">${escapeHtml(t("enterFolderBtn"))}</button>` : ""}
+        <button type="button" class="btn-ghost" id="btn-folder-locate" title="${escapeHtml(t("locateCurrentFolderTitle"))}">${escapeHtml(t("locateFolderBtn"))}</button>
         ${isLocalBrowserHost() ? `<button type="button" class="btn-ghost" id="btn-folder-reveal">${escapeHtml(t("revealFolder"))}</button>` : ""}
       </div>
       <div>
@@ -271,6 +272,9 @@ export function renderInspector() {
     }
     if ($("insp-folder-enter-preview")) {
       $("insp-folder-enter-preview").addEventListener("click", () => enterFolder(folder.id));
+    }
+    if ($("btn-folder-locate")) {
+      $("btn-folder-locate").addEventListener("click", () => locateFolder(folder.id));
     }
 
     if ($("btn-folder-reveal")) {

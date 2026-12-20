@@ -1,7 +1,7 @@
 import { t } from "/i18n.js";
 import { $, state } from "./state.js";
 import { api, rebuildDimToneMap, setStatus } from "./utils.js";
-import { expandFolderAncestors, resolveActiveRoot, saveActiveRootPref, syncUrl } from "./url_state.js";
+import { resolveActiveRoot, saveActiveRootPref, syncUrl } from "./url_state.js";
 import {
   renderActiveFiltersBar,
   renderBreadcrumbs,
@@ -70,9 +70,6 @@ export async function refreshMeta() {
   if (state.folderId != null && !folders.some((f) => f.id === state.folderId)) {
     state.folderId = null;
     if (state.mode === "folder") state.mode = "all";
-  }
-  if (state.folderId != null) {
-    expandFolderAncestors(state.folderId);
   }
 
   if (rootChanged) {
@@ -237,8 +234,20 @@ export async function switchRoot(newRootId, { pushHistory = true } = {}) {
   await refreshAll();
 }
 
-export function locateFolder(folderId, { highlightTagId = null, clearFilters = true } = {}) {
+export function locateFolder(folderId, { highlightTagId = null, clearFilters = false } = {}) {
   if (folderId == null) return;
+  const alreadyHere =
+    state.mode === "folder" &&
+    state.folderId === folderId &&
+    state.selectedFileId == null &&
+    state.selectedFolderId == null &&
+    !clearFilters;
+
+  if (alreadyHere && highlightTagId == null) {
+    revealFolderInTree(folderId);
+    return;
+  }
+
   const prevSelection = {
     fileId: state.selectedFileId,
     folderId: state.selectedFolderId,
@@ -268,11 +277,7 @@ export function enterFolder(folderId) {
   state.selectedFile = null;
   state.selectedFolderId = null;
   syncUrl({ leavingFolderId: folderId });
-  if (expandFolderAncestors(folderId)) {
-    renderFolderTree();
-  } else {
-    syncFolderTreeActive();
-  }
+  syncFolderTreeActive();
   refreshContent();
 }
 
