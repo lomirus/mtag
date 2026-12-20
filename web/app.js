@@ -35,6 +35,7 @@ import {
   closeCheckModal,
   openCheckModal,
   runLibraryCheck,
+  scheduleSilentHealthCheck,
   updateStatusHealthUI,
 } from "/js/check.js";
 import {
@@ -46,8 +47,15 @@ import {
   startScanPolling,
   toggleDirBrowser,
 } from "/js/scan.js";
-import { closePlayerModal } from "/js/player.js";
-import { initPaneResizers } from "/js/resizer.js";
+import { renderInspector } from "/js/inspector.js";
+import { closePlayerModal, stepPlayerFile } from "/js/player.js";
+import { initPaneResizers, syncDesktopPaneWidths } from "/js/resizer.js";
+import {
+  closeMobileDrawer,
+  initMobileSupport,
+  isMobileViewport,
+  syncMobileUiState,
+} from "/js/mobile.js";
 
 function initEvents() {
   $("select-root").addEventListener("change", (e) => {
@@ -59,6 +67,9 @@ function initEvents() {
     state.mode = "all";
     clearAllFilters();
     syncFolderTreeActive();
+    if (isMobileViewport()) {
+      closeMobileDrawer();
+    }
   });
 
   document.querySelectorAll("#quick-views .nav-item").forEach((btn) => {
@@ -70,18 +81,63 @@ function initEvents() {
       state.selectedFolderId = null;
       syncUrl();
       syncFolderTreeActive();
+      if (isMobileViewport()) {
+        closeMobileDrawer();
+      }
       refreshContent();
     });
   });
 
   let searchTimer = null;
-  $("search-input").addEventListener("input", (e) => {
-    state.query = e.target.value;
+  const triggerSearch = (val) => {
+    state.query = val;
+    if ($("search-input").value !== val) {
+      $("search-input").value = val;
+    }
+    const mobileInput = $("mobile-search-input");
+    if (mobileInput && mobileInput.value !== val) {
+      mobileInput.value = val;
+    }
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
       syncUrl({ replace: true });
       refreshContent();
     }, 180);
+  };
+
+  $("search-input").addEventListener("input", (e) => {
+    triggerSearch(e.target.value);
+  });
+
+  initMobileSupport({
+    onResetFilters: () => {
+      state.folderId = null;
+      state.mode = "all";
+      clearAllFilters();
+      syncFolderTreeActive();
+    },
+    onSearchInput: (val) => {
+      triggerSearch(val);
+    },
+    onSortChange: (col, dir) => {
+      state.sortBy = col || "episode";
+      state.sortDir = dir === "desc" ? "desc" : "asc";
+      syncUrl({ replace: true });
+      syncMobileUiState();
+      refreshContent();
+    },
+    onViewportChange: (isMobile) => {
+      syncDesktopPaneWidths();
+      if (isMobile) {
+        closeScanModal();
+        closeSettingsModal();
+        closeCheckModal();
+      } else {
+        renderInspector();
+        scheduleSilentHealthCheck();
+      }
+      renderContentArea();
+    },
   });
 
   $("btn-collapse-series").addEventListener("click", () => {
@@ -122,6 +178,8 @@ function initEvents() {
   );
 
   window.addEventListener("popstate", async (e) => {
+    closeMobileDrawer();
+    closePlayerModal();
     const targetKey = e.state && e.state.navKey ? e.state.navKey : "nav_0";
     state.navKey = targetKey;
     state.pendingScrollTop = state.scrollMemory.get(targetKey) ?? 0;
@@ -324,9 +382,22 @@ function initEvents() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       closePlayerModal();
+      closeMobileDrawer();
       closeScanModal();
       closeSettingsModal();
       closeCheckModal();
+      return;
+    }
+    if (state.playingFileId != null) {
+      const tag = document.activeElement?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        stepPlayerFile(-1);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        stepPlayerFile(1);
+      }
     }
   });
 }

@@ -57,6 +57,10 @@ export const state = {
   pendingSelection: null,
   renderObserver: null,
   renderGen: 0,
+
+  mobileDrawerOpen: false,
+  mobileSearchOpen: false,
+  mobileTagFilterMode: "include", // include | exclude
 };
 
 export const $ = (id) => document.getElementById(id);

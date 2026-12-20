@@ -1,19 +1,24 @@
 import { $ } from "./state.js";
+import { isMobileViewport } from "./mobile.js";
 
-export function initPaneResizers() {
+const DEFAULT_LEFT = 248;
+const DEFAULT_RIGHT = 300;
+const MIN_LEFT = 180;
+const MAX_LEFT = 480;
+const MIN_RIGHT = 220;
+const MAX_RIGHT = 540;
+const MIN_CENTER = 320;
+
+export function syncDesktopPaneWidths() {
   const sidebar = document.querySelector(".sidebar");
   const inspector = $("inspector");
-  const leftHandle = $("resizer-left");
-  const rightHandle = $("resizer-right");
-  if (!sidebar || !inspector || !leftHandle || !rightHandle) return;
+  if (!sidebar || !inspector) return;
 
-  const DEFAULT_LEFT = 248;
-  const DEFAULT_RIGHT = 300;
-  const MIN_LEFT = 180;
-  const MAX_LEFT = 480;
-  const MIN_RIGHT = 220;
-  const MAX_RIGHT = 540;
-  const MIN_CENTER = 320;
+  if (isMobileViewport()) {
+    sidebar.style.width = "";
+    inspector.style.width = "";
+    return;
+  }
 
   const clampLeft = (w) => {
     const maxAvail = Math.max(MIN_LEFT, window.innerWidth - inspector.offsetWidth - MIN_CENTER);
@@ -24,7 +29,6 @@ export function initPaneResizers() {
     return Math.round(Math.min(Math.max(w, MIN_RIGHT), Math.min(MAX_RIGHT, maxAvail)));
   };
 
-  // Restore persisted widths
   try {
     const savedL = Number(localStorage.getItem("mtag_sidebar_w"));
     if (savedL >= MIN_LEFT && savedL <= MAX_LEFT) {
@@ -35,6 +39,25 @@ export function initPaneResizers() {
       inspector.style.width = `${clampRight(savedR)}px`;
     }
   } catch {}
+}
+
+export function initPaneResizers() {
+  const sidebar = document.querySelector(".sidebar");
+  const inspector = $("inspector");
+  const leftHandle = $("resizer-left");
+  const rightHandle = $("resizer-right");
+  if (!sidebar || !inspector || !leftHandle || !rightHandle) return;
+
+  const clampLeft = (w) => {
+    const maxAvail = Math.max(MIN_LEFT, window.innerWidth - inspector.offsetWidth - MIN_CENTER);
+    return Math.round(Math.min(Math.max(w, MIN_LEFT), Math.min(MAX_LEFT, maxAvail)));
+  };
+  const clampRight = (w) => {
+    const maxAvail = Math.max(MIN_RIGHT, window.innerWidth - sidebar.offsetWidth - MIN_CENTER);
+    return Math.round(Math.min(Math.max(w, MIN_RIGHT), Math.min(MAX_RIGHT, maxAvail)));
+  };
+
+  syncDesktopPaneWidths();
 
   const bindDrag = (handle, side) => {
     handle.addEventListener("pointerdown", (e) => {

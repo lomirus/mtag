@@ -65,27 +65,55 @@ body.resizing * {
   gap: 6px;
 }
 
-.root-select {
+.root-select-wrap {
+  position: relative;
   width: 100%;
   height: 30px;
-  padding: 0 8px;
+  padding: 0 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--bg);
   color: var(--text);
-  font-size: 12.5px;
-  font-weight: 500;
-  cursor: pointer;
-  outline: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   transition: border-color 0.12s, background 0.12s;
 }
 
-.root-select:hover {
+.root-select-wrap:hover {
   border-color: var(--border-strong);
 }
 
-.root-select:focus {
+.root-select-wrap:focus-within {
   border-color: var(--accent);
+}
+
+.root-select-label {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+  pointer-events: none;
+}
+
+.root-select-chevron {
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.root-select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: none;
+  opacity: 0;
+  cursor: pointer;
 }
 
 .side-title-row {

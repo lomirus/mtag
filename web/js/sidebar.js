@@ -8,6 +8,7 @@ import {
   getDimToneClass,
 } from "./utils.js";
 import { expandFolderAncestors, syncUrl } from "./url_state.js";
+import { closeMobileDrawer, isMobileViewport } from "./mobile.js";
 import {
   clearAllFilters,
   enterFolder,
@@ -38,6 +39,11 @@ export function renderRootSwitcher() {
     .join("");
   if (state.rootId != null) {
     select.value = String(state.rootId);
+  }
+  const label = $("select-root-label");
+  if (label) {
+    const opt = select.options[select.selectedIndex];
+    label.textContent = opt ? opt.textContent : "";
   }
 }
 
@@ -105,6 +111,9 @@ export function renderFolderTree() {
         return;
       }
       enterFolder(fid);
+      if (isMobileViewport()) {
+        closeMobileDrawer();
+      }
     });
   });
 }
@@ -279,7 +288,13 @@ export function renderTagFacets() {
 
   container.querySelectorAll(".filter-chip[data-tag]").forEach((btn) => {
     const full = btn.dataset.tag;
-    btn.addEventListener("click", () => toggleTagInclude(full));
+    btn.addEventListener("click", () => {
+      if (isMobileViewport() && state.mobileTagFilterMode === "exclude") {
+        toggleTagExclude(full);
+      } else {
+        toggleTagInclude(full);
+      }
+    });
     btn.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       toggleTagExclude(full);
@@ -296,7 +311,6 @@ export function renderTagSuggestions() {
 }
 
 export function renderBreadcrumbs() {
-  const nav = $("breadcrumbs");
   const crumbs = [
     `<button type="button" class="crumb-btn ${state.folderId == null ? "current" : ""}" data-fid="">${escapeHtml(t("allFiles"))}</button>`,
   ];
@@ -308,32 +322,42 @@ export function renderBreadcrumbs() {
       `<button type="button" class="crumb-btn ${isLast ? "current" : ""}" data-fid="${f.id}">${escapeHtml(f.name)}</button>`
     );
   });
-  nav.innerHTML = crumbs.join("");
-  nav.querySelectorAll(".crumb-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const val = btn.dataset.fid;
-      const prevFolderId = state.folderId;
-      if (!val) {
-        state.folderId = null;
-        state.mode = "all";
-        state.selectedFileId = null;
-        state.selectedFile = null;
-        state.selectedFolderId = null;
-        if (prevFolderId != null) {
-          state.pendingSelection = { fileId: null, folderId: prevFolderId };
+  const html = crumbs.join("");
+
+  const targets = [$("breadcrumbs"), $("mobile-breadcrumbs")].filter(Boolean);
+  for (const nav of targets) {
+    nav.innerHTML = html;
+    nav.querySelectorAll(".crumb-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const val = btn.dataset.fid;
+        const prevFolderId = state.folderId;
+        if (!val) {
+          state.folderId = null;
+          state.mode = "all";
+          state.selectedFileId = null;
+          state.selectedFile = null;
+          state.selectedFolderId = null;
+          if (prevFolderId != null) {
+            state.pendingSelection = { fileId: null, folderId: prevFolderId };
+          }
+          syncUrl();
+          syncFolderTreeActive();
+          refreshContent();
+        } else {
+          const targetId = Number(val);
+          if (prevFolderId != null && prevFolderId !== targetId) {
+            state.pendingSelection = { fileId: null, folderId: prevFolderId };
+          }
+          enterFolder(targetId);
         }
-        syncUrl();
-        syncFolderTreeActive();
-        refreshContent();
-      } else {
-        const targetId = Number(val);
-        if (prevFolderId != null && prevFolderId !== targetId) {
-          state.pendingSelection = { fileId: null, folderId: prevFolderId };
-        }
-        enterFolder(targetId);
-      }
+      });
     });
-  });
+  }
+
+  const mobileNav = $("mobile-breadcrumbs");
+  if (mobileNav) {
+    mobileNav.scrollLeft = mobileNav.scrollWidth;
+  }
 }
 
 export function renderActiveFiltersBar() {

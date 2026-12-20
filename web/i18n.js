@@ -192,6 +192,20 @@ const DICT = {
     statusHealthWarn: "⚠ {warnings} warning(s)",
     statusHealthTitle: "Click to view Library Check & Auto-Fix",
     close: "Close",
+
+    mobileMenuTitle: "Browse & Filter",
+    mobileSearchTitle: "Search",
+    mobileDrawerTitle: "Browse & Filter",
+    mobileTagModeInclude: "Include",
+    mobileTagModeExclude: "Exclude",
+    mobileDrawerReset: "Reset",
+    mobileSortLabel: "Sort",
+    mobileSortAsc: "Ascending",
+    mobileSortDesc: "Descending",
+    mobileEmptyNoDirsDesc: "Add a directory on the desktop web UI to start browsing.",
+    playerPrev: "Prev",
+    playerNext: "Next",
+    playerOpenFolder: "Open Folder",
   },
 
   "zh-CN": {
@@ -381,6 +395,20 @@ const DICT = {
     statusHealthWarn: "⚠ {warnings} 个警告",
     statusHealthTitle: "点击查看库检查报告与一键修复",
     close: "关闭",
+
+    mobileMenuTitle: "目录与筛选",
+    mobileSearchTitle: "搜索",
+    mobileDrawerTitle: "浏览与筛选",
+    mobileTagModeInclude: "筛选",
+    mobileTagModeExclude: "排除",
+    mobileDrawerReset: "重置",
+    mobileSortLabel: "排序",
+    mobileSortAsc: "升序",
+    mobileSortDesc: "降序",
+    mobileEmptyNoDirsDesc: "请在电脑端添加目录后再进行浏览。",
+    playerPrev: "上一个",
+    playerNext: "下一个",
+    playerOpenFolder: "打开所在目录",
   },
 
   "zh-TW": {
@@ -570,6 +598,20 @@ const DICT = {
     statusHealthWarn: "⚠ {warnings} 個警告",
     statusHealthTitle: "點擊檢視庫檢查報告與一鍵修復",
     close: "關閉",
+
+    mobileMenuTitle: "目錄與篩選",
+    mobileSearchTitle: "搜尋",
+    mobileDrawerTitle: "瀏覽與篩選",
+    mobileTagModeInclude: "篩選",
+    mobileTagModeExclude: "排除",
+    mobileDrawerReset: "重設",
+    mobileSortLabel: "排序",
+    mobileSortAsc: "升冪",
+    mobileSortDesc: "降冪",
+    mobileEmptyNoDirsDesc: "請在電腦端新增資料夾後再進行瀏覽。",
+    playerPrev: "上一個",
+    playerNext: "下一個",
+    playerOpenFolder: "開啟所在資料夾",
   },
 };
 

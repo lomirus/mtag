@@ -18,6 +18,7 @@ import { renderContentArea } from "./content.js";
 import { renderInspector } from "./inspector.js";
 import { renderSettingsRootOptions, renderSettingsRoots } from "./settings.js";
 import { scheduleSilentHealthCheck } from "./check.js";
+import { isMobileViewport, syncMobileUiState } from "./mobile.js";
 
 export async function refreshMeta() {
   const roots = await api("/api/roots");
@@ -87,6 +88,7 @@ export async function refreshMeta() {
   renderTagSuggestions();
   renderSettingsRoots();
   renderSettingsRootOptions();
+  syncMobileUiState();
 }
 
 export async function refreshContent() {
@@ -173,6 +175,7 @@ export async function refreshContent() {
   renderActiveFiltersBar();
   renderContentArea(preserveTop);
   renderInspector();
+  syncMobileUiState();
 
   contentEl.scrollTop = preserveTop;
   requestAnimationFrame(() => {
@@ -195,6 +198,7 @@ export function rerenderDynamicViews() {
   renderInspector();
   renderSettingsRoots();
   renderSettingsRootOptions();
+  syncMobileUiState();
 
   if (state.browseData) {
     const totalCount = state.browseData.series_cards.length + state.browseData.files.length;
@@ -207,7 +211,9 @@ export function rerenderDynamicViews() {
 export async function refreshAll() {
   await refreshMeta();
   await refreshContent();
-  scheduleSilentHealthCheck();
+  if (!isMobileViewport()) {
+    scheduleSilentHealthCheck();
+  }
 }
 
 export async function switchRoot(newRootId, { pushHistory = true } = {}) {
@@ -330,10 +336,13 @@ export function toggleTagExclude(full) {
 export function clearAllFilters() {
   state.query = "";
   $("search-input").value = "";
+  const mobileSearch = $("mobile-search-input");
+  if (mobileSearch) mobileSearch.value = "";
   state.tagsAll = [];
   state.tagsExclude = [];
   if (state.mode === "untagged") state.mode = state.folderId ? "folder" : "all";
   syncUrl();
   syncTagFacetClasses();
+  syncMobileUiState();
   refreshContent();
 }

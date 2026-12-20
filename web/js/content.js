@@ -5,6 +5,7 @@ import { syncUrl } from "./url_state.js";
 import { enterFolder, refreshContent, selectFile, selectFolder } from "./actions.js";
 import { activateFile } from "./player.js";
 import { openScanModal } from "./scan.js";
+import { isMobileViewport } from "./mobile.js";
 
 const LIST_CHUNK_SIZE = 150;
 const GRID_CHUNK_SIZE = 100;
@@ -52,6 +53,15 @@ export function renderContentArea(targetScrollTop = 0) {
   const gen = ++state.renderGen;
 
   if (!state.roots.length) {
+    if (isMobileViewport()) {
+      area.innerHTML = `
+        <div class="empty-state">
+          <h3>${escapeHtml(t("emptyNoDirsTitle"))}</h3>
+          <p>${escapeHtml(t("mobileEmptyNoDirsDesc"))}</p>
+        </div>
+      `;
+      return;
+    }
     area.innerHTML = `
       <div class="empty-state">
         <h3>${escapeHtml(t("emptyNoDirsTitle"))}</h3>
@@ -82,16 +92,86 @@ export function renderContentArea(targetScrollTop = 0) {
   }
 }
 
-export function renderTagInlineHtml(tags, hiddenTagSet = null) {
-  if (!tags || !tags.length) return `<span class="muted">-</span>`;
+export function renderTagInlineHtml(tags, hiddenTagSet = null, { emptyFallback = true } = {}) {
+  if (!tags || !tags.length) return emptyFallback ? `<span class="muted">-</span>` : "";
   const visible = hiddenTagSet ? tags.filter((tag) => !hiddenTagSet.has(tag.full)) : tags;
-  if (!visible.length) return `<span class="muted">-</span>`;
+  if (!visible.length) return emptyFallback ? `<span class="muted">-</span>` : "";
   return `<div class="tag-inline-list">${visible
     .map(
       (tag) =>
         `<span class="tag-badge ${getDimToneClass(tag.dimension)} ${tag.inherited ? "inherited" : ""}" title="${escapeHtml(tag.full)}">${escapeHtml(tag.name)}</span>`
     )
     .join("")}</div>`;
+}
+
+function renderMobileListRowHtml(item, hiddenTagSet = null) {
+  if (item.kind === "series") {
+    const s = item.v;
+    const thumb = s.cover_file_id
+      ? `<img src="/api/thumbs/${s.cover_file_id}" alt="" loading="lazy" decoding="async" />`
+      : `<span class="row-icon">🎞</span>`;
+    const tagsHtml = renderTagInlineHtml(s.tags, hiddenTagSet, { emptyFallback: false });
+    return `
+      <div class="mobile-list-row" data-folder-open="${s.folder_id}">
+        <div class="mobile-row-thumb-wrap">
+          ${thumb}
+          <span class="mobile-row-corner">${escapeHtml(t("itemsUnit", { count: s.episode_count }))}</span>
+        </div>
+        <div class="mobile-row-body">
+          <div class="mobile-row-title-line">
+            <span class="mobile-row-title">${escapeHtml(s.name)}</span>
+            <span class="mobile-row-chevron" aria-hidden="true">›</span>
+          </div>
+          <div class="mobile-row-meta">
+            <span class="series-dot">${escapeHtml(t("seriesBadgeCount", { count: s.episode_count }))}</span>
+            ${s.total_duration_sec > 0 ? `<span>${formatDuration(s.total_duration_sec)}</span>` : ""}
+            <span>${formatSize(s.total_size)}</span>
+          </div>
+          <div class="mobile-row-tags tags-cell ${tagsHtml ? "" : "hidden"}">${tagsHtml}</div>
+        </div>
+      </div>
+    `;
+  }
+  const f = item.v;
+  const canThumb = f.has_thumb || f.media_type === "video" || f.media_type === "image";
+  const thumb = canThumb
+    ? `<img src="/api/thumbs/${f.id}" alt="" loading="lazy" decoding="async" />`
+    : `<span class="row-icon">${f.media_type === "audio" ? "♪" : "▶"}</span>`;
+  const corner = f.duration_sec
+    ? formatDuration(f.duration_sec)
+    : f.ext
+      ? f.ext.toUpperCase()
+      : "";
+  const dim =
+    f.width && f.height
+      ? `${f.width}×${f.height}`
+      : f.ext
+        ? f.ext.toUpperCase()
+        : "-";
+  const originHtml =
+    f.folder_id !== state.folderId && f.folder_name
+      ? `<span class="file-folder-pill">${escapeHtml(f.folder_name)}</span>`
+      : "";
+  const tagsHtml = renderTagInlineHtml(f.tags, hiddenTagSet, { emptyFallback: false });
+  return `
+    <div class="mobile-list-row" data-file-id="${f.id}">
+      <div class="mobile-row-thumb-wrap">
+        ${thumb}
+        ${corner ? `<span class="mobile-row-corner">${escapeHtml(corner)}</span>` : ""}
+      </div>
+      <div class="mobile-row-body">
+        <div class="mobile-row-title-line">
+          <span class="mobile-row-title">${escapeHtml(f.filename)}</span>
+        </div>
+        <div class="mobile-row-meta">
+          <span>${escapeHtml(dim)}</span>
+          <span>${formatSize(f.size)}</span>
+          ${originHtml}
+        </div>
+        <div class="mobile-row-tags tags-cell ${tagsHtml ? "" : "hidden"}">${tagsHtml}</div>
+      </div>
+    </div>
+  `;
 }
 
 function renderListRowHtml(item, hiddenTagSet = null) {
@@ -162,6 +242,31 @@ function renderListView(area, data, gen, targetScrollTop) {
   for (const f of data.files) {
     if (state.selectedFileId === f.id) selectedIdx = items.length;
     items.push({ kind: "file", v: f });
+  }
+
+  if (isMobileViewport()) {
+    const scrollNeed = targetScrollTop > 0 ? Math.ceil(targetScrollTop / 74) + 30 : 0;
+    let rendered = Math.min(items.length, Math.max(LIST_CHUNK_SIZE, scrollNeed));
+    const initialHtml = [];
+    for (let i = 0; i < rendered; i++) {
+      initialHtml.push(renderMobileListRowHtml(items[i], hiddenTagSet));
+    }
+    area.innerHTML = `<div class="mobile-list" id="mobile-list-wrap">${initialHtml.join("")}</div>`;
+    if (rendered < items.length) {
+      const listWrap = $("mobile-list-wrap");
+      attachLoadMoreSentinel(area, gen, () => {
+        if (!listWrap || rendered >= items.length) return false;
+        const nextEnd = Math.min(items.length, rendered + LIST_CHUNK_SIZE);
+        const chunk = [];
+        for (let i = rendered; i < nextEnd; i++) {
+          chunk.push(renderMobileListRowHtml(items[i], hiddenTagSet));
+        }
+        listWrap.insertAdjacentHTML("beforeend", chunk.join(""));
+        rendered = nextEnd;
+        return rendered < items.length;
+      });
+    }
+    return;
   }
 
   const sortArrow = (col) => {
@@ -362,7 +467,8 @@ function renderGridView(area, data, gen, targetScrollTop) {
 export function refreshListTagCellsInPlace() {
   if (state.view !== "list" || !state.browseData) return;
   const tbody = $("explorer-tbody");
-  if (!tbody) return;
+  const mobileWrap = $("mobile-list-wrap");
+  if (!tbody && !mobileWrap) return;
   const hiddenTagSet =
     state.hideFilteredTags && state.tagsAll.length > 0 ? new Set(state.tagsAll) : null;
 
@@ -371,17 +477,35 @@ export function refreshListTagCellsInPlace() {
   const fileTagsMap = new Map();
   for (const f of state.browseData.files || []) fileTagsMap.set(f.id, f.tags);
 
-  tbody.querySelectorAll("tr.explorer-row").forEach((row) => {
-    const cell = row.querySelector(".tags-cell");
-    if (!cell) return;
-    if (row.dataset.fileId) {
-      const tags = fileTagsMap.get(Number(row.dataset.fileId));
-      if (tags) cell.innerHTML = renderTagInlineHtml(tags, hiddenTagSet);
-    } else if (row.dataset.folderOpen) {
-      const tags = seriesTagsMap.get(Number(row.dataset.folderOpen));
-      if (tags) cell.innerHTML = renderTagInlineHtml(tags, hiddenTagSet);
-    }
-  });
+  if (tbody) {
+    tbody.querySelectorAll("tr.explorer-row").forEach((row) => {
+      const cell = row.querySelector(".tags-cell");
+      if (!cell) return;
+      if (row.dataset.fileId) {
+        const tags = fileTagsMap.get(Number(row.dataset.fileId));
+        if (tags) cell.innerHTML = renderTagInlineHtml(tags, hiddenTagSet);
+      } else if (row.dataset.folderOpen) {
+        const tags = seriesTagsMap.get(Number(row.dataset.folderOpen));
+        if (tags) cell.innerHTML = renderTagInlineHtml(tags, hiddenTagSet);
+      }
+    });
+  }
+
+  if (mobileWrap) {
+    mobileWrap.querySelectorAll(".mobile-list-row").forEach((row) => {
+      const cell = row.querySelector(".tags-cell");
+      if (!cell) return;
+      const tags = row.dataset.fileId
+        ? fileTagsMap.get(Number(row.dataset.fileId))
+        : row.dataset.folderOpen
+          ? seriesTagsMap.get(Number(row.dataset.folderOpen))
+          : null;
+      if (!tags) return;
+      const html = renderTagInlineHtml(tags, hiddenTagSet, { emptyFallback: false });
+      cell.innerHTML = html;
+      cell.classList.toggle("hidden", !html);
+    });
+  }
 }
 
 export function initContentDelegation() {
@@ -403,12 +527,22 @@ export function initContentDelegation() {
     }
     const folderEl = e.target.closest("[data-folder-open]");
     if (folderEl) {
-      selectFolder(Number(folderEl.dataset.folderOpen));
+      const fid = Number(folderEl.dataset.folderOpen);
+      if (isMobileViewport()) {
+        enterFolder(fid);
+      } else {
+        selectFolder(fid);
+      }
       return;
     }
     const fileEl = e.target.closest("[data-file-id]");
     if (fileEl) {
-      selectFile(Number(fileEl.dataset.fileId));
+      const fid = Number(fileEl.dataset.fileId);
+      if (isMobileViewport()) {
+        activateFile(fid);
+      } else {
+        selectFile(fid);
+      }
     }
   });
 

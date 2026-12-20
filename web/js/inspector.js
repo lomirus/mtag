@@ -11,6 +11,7 @@ import {
 } from "./utils.js";
 import { enterFolder, locateFolder, refreshAll } from "./actions.js";
 import { activateFile } from "./player.js";
+import { isMobileViewport } from "./mobile.js";
 
 function renderInspectorPathHtml(
   folderId,
@@ -94,6 +95,7 @@ function bindInspectorLocateLinks(insp) {
 }
 
 export function renderInspector() {
+  if (isMobileViewport()) return;
   const insp = $("inspector");
 
   if (state.selectedFile) {

@@ -351,12 +351,14 @@ mod tests {
             "js/scan.js",
             "js/player.js",
             "js/resizer.js",
+            "js/mobile.js",
             "css/base.css",
             "css/sidebar.css",
             "css/content.css",
             "css/inspector.css",
             "css/modals.css",
             "css/settings.css",
+            "css/mobile.css",
         ];
         for path in required {
             assert!(WebAssets::get(path).is_some(), "Missing embedded asset: {}", path);
