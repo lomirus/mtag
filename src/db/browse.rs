@@ -652,12 +652,18 @@ impl Database {
                     .get(&f.folder_id)
                     .map(|d| d.name.clone())
                     .unwrap_or_default();
+                let series_folder_id = ctx.nearest_series.get(&f.folder_id).copied().flatten();
+                let series_name = series_folder_id
+                    .and_then(|sfid| ctx.folders_map.get(&sfid))
+                    .map(|d| d.name.clone());
                 let tags = ctx.build_file_badges(f.id, f.folder_id);
                 FileEntry {
                     id: f.id,
                     root_id: f.root_id,
                     folder_id: f.folder_id,
                     folder_name,
+                    series_folder_id,
+                    series_name,
                     rel_path: f.rel_path,
                     abs_path,
                     filename: f.filename,
@@ -897,11 +903,17 @@ impl Database {
             .get(&f.folder_id)
             .map(|d| d.name.clone())
             .unwrap_or_default();
+        let series_folder_id = ctx.nearest_series.get(&f.folder_id).copied().flatten();
+        let series_name = series_folder_id
+            .and_then(|sfid| ctx.folders_map.get(&sfid))
+            .map(|d| d.name.clone());
         Ok(Some(FileEntry {
             id: f.id,
             root_id: f.root_id,
             folder_id: f.folder_id,
             folder_name,
+            series_folder_id,
+            series_name,
             rel_path: f.rel_path,
             abs_path,
             filename: f.filename,

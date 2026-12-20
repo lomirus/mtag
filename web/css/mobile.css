@@ -606,7 +606,10 @@
   }
 
   .mobile-row-meta .file-folder-pill {
-    max-width: 140px;
+    max-width: 150px;
+    font-size: 10.5px;
+    padding: 1px 5px;
+    gap: 3px;
   }
 
   .mobile-row-tags .tag-inline-list {
@@ -650,6 +653,12 @@
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
+  }
+
+  .grid-card-series {
+    font-size: 10.5px;
+    padding: 1px 5px;
+    gap: 3px;
   }
 
   .grid-card-meta {

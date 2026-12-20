@@ -120,6 +120,10 @@ pub struct FileEntry {
     pub root_id: i64,
     pub folder_id: i64,
     pub folder_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series_folder_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series_name: Option<String>,
     pub rel_path: String,
     pub abs_path: String,
     pub filename: String,

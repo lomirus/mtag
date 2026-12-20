@@ -460,6 +460,34 @@ fn recursive_folder_browse_flattens_files_and_collapses_only_descendant_series()
         assert!(res_cat_flat.series_cards.is_empty());
         assert_eq!(res_cat_flat.files.len(), 4);
 
+        let direct = res_cat_flat
+            .files
+            .iter()
+            .find(|f| f.filename == "direct.mp4")
+            .unwrap();
+        assert_eq!(direct.series_folder_id, None);
+        assert_eq!(direct.series_name, None);
+
+        let nested = res_cat_flat
+            .files
+            .iter()
+            .find(|f| f.filename == "nested.mp4")
+            .unwrap();
+        assert_eq!(nested.series_folder_id, None);
+        assert_eq!(nested.series_name, None);
+
+        let ep01 = res_cat_flat
+            .files
+            .iter()
+            .find(|f| f.filename == "ep01.mp4")
+            .unwrap();
+        assert_eq!(ep01.series_folder_id, Some(series_id));
+        assert_eq!(ep01.series_name.as_deref(), Some("series_x"));
+
+        let ep01_by_id = db.get_file_by_id(ep01.id, &thumbs_dir).unwrap().unwrap();
+        assert_eq!(ep01_by_id.series_folder_id, Some(series_id));
+        assert_eq!(ep01_by_id.series_name.as_deref(), Some("series_x"));
+
         // Entering the series folder shows its nested episodes flattened
         let res_series = db
             .browse(

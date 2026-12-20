@@ -241,17 +241,43 @@
 }
 
 .file-folder-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 11px;
-  color: var(--text-muted);
+  line-height: 1.4;
+  color: var(--text-secondary);
   background: var(--bg-subtle);
   border: 1px solid var(--border);
   border-radius: 4px;
-  padding: 0 6px;
+  padding: 1px 6px;
   flex-shrink: 0;
-  max-width: 150px;
+  max-width: 160px;
+  min-width: 0;
+}
+
+.file-folder-pill-icon {
+  flex-shrink: 0;
+  opacity: 0.72;
+}
+
+.file-folder-pill-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.explorer-row:hover .file-folder-pill,
+.grid-card:hover .file-folder-pill {
+  background: var(--bg);
+}
+
+.explorer-row.selected .file-folder-pill,
+.grid-card.selected .file-folder-pill {
+  background: rgba(255, 255, 255, 0.75);
+  border-color: #c7d9fd;
+  color: var(--accent);
 }
 
 .tag-inline-list {
@@ -360,6 +386,7 @@
   display: flex;
   flex-direction: column;
   gap: 5px;
+  flex: 1;
 }
 
 .grid-card-title {
@@ -370,7 +397,13 @@
   white-space: nowrap;
 }
 
+.grid-card-series {
+  align-self: flex-start;
+  max-width: 100%;
+}
+
 .grid-card-meta {
+  margin-top: auto;
   font-size: 11px;
   color: var(--text-muted);
   display: flex;

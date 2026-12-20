@@ -10,6 +10,32 @@ import { isMobileViewport } from "./mobile.js";
 const LIST_CHUNK_SIZE = 150;
 const GRID_CHUNK_SIZE = 100;
 
+const SERIES_ICON_SVG = `<svg class="file-folder-pill-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="8" width="16" height="12" rx="2"></rect><path d="M7 5h10"></path><path d="M9 2h6"></path></svg>`;
+const FOLDER_ICON_SVG = `<svg class="file-folder-pill-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>`;
+
+function renderOriginPillHtml(label, { isSeries = false, title = "", extraClass = "" } = {}) {
+  if (!label) return "";
+  const icon = isSeries ? SERIES_ICON_SVG : FOLDER_ICON_SVG;
+  const cls = extraClass ? `file-folder-pill ${extraClass}` : "file-folder-pill";
+  const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
+  return `<span class="${cls}"${titleAttr}>${icon}<span class="file-folder-pill-text">${escapeHtml(label)}</span></span>`;
+}
+
+function renderListOriginHtml(f, { includeTitle = true } = {}) {
+  if (f.folder_id === state.folderId) return "";
+  const inSameSeries =
+    f.series_folder_id != null &&
+    (state.folderId === f.series_folder_id ||
+      Boolean(state.browseData?.breadcrumbs?.some((b) => b.id === f.series_folder_id)));
+  const isSeriesOrigin = Boolean(f.series_name && !inSameSeries);
+  const label = isSeriesOrigin ? f.series_name : f.folder_name;
+  if (!label) return "";
+  return renderOriginPillHtml(label, {
+    isSeries: isSeriesOrigin,
+    title: includeTitle ? f.rel_path : "",
+  });
+}
+
 export function stopContentObserver() {
   if (state.renderObserver) {
     state.renderObserver.disconnect();
@@ -148,10 +174,7 @@ function renderMobileListRowHtml(item, hiddenTagSet = null) {
       : f.ext
         ? f.ext.toUpperCase()
         : "-";
-  const originHtml =
-    f.folder_id !== state.folderId && f.folder_name
-      ? `<span class="file-folder-pill">${escapeHtml(f.folder_name)}</span>`
-      : "";
+  const originHtml = renderListOriginHtml(f, { includeTitle: false });
   const tagsHtml = renderTagInlineHtml(f.tags, hiddenTagSet, { emptyFallback: false });
   return `
     <div class="mobile-list-row" data-file-id="${f.id}">
@@ -209,10 +232,7 @@ function renderListRowHtml(item, hiddenTagSet = null) {
       : f.ext
         ? f.ext.toUpperCase()
         : "-";
-  const originHtml =
-    f.folder_id !== state.folderId && f.folder_name
-      ? `<span class="file-folder-pill" title="${escapeHtml(f.rel_path)}">${escapeHtml(f.folder_name)}</span>`
-      : "";
+  const originHtml = renderListOriginHtml(f, { includeTitle: true });
   return `
     <tr class="explorer-row ${selected ? "selected" : ""}" data-file-id="${f.id}">
       <td>
@@ -353,6 +373,14 @@ function renderGridFileCardHtml(f) {
     : f.ext
       ? f.ext.toUpperCase()
       : "";
+  const seriesHtml =
+    !state.collapseSeries && f.series_name
+      ? renderOriginPillHtml(f.series_name, {
+          isSeries: true,
+          title: f.series_name,
+          extraClass: "grid-card-series",
+        })
+      : "";
   return `
     <div class="grid-card ${selected ? "selected" : ""}" data-file-id="${f.id}">
       <div class="grid-thumb-wrap">
@@ -361,6 +389,7 @@ function renderGridFileCardHtml(f) {
       </div>
       <div class="grid-card-body">
         <div class="grid-card-title" title="${escapeHtml(f.filename)}">${escapeHtml(f.filename)}</div>
+        ${seriesHtml}
         <div class="grid-card-meta">
           <span>${f.width && f.height ? `${f.width}×${f.height}` : f.ext ? f.ext.toUpperCase() : "-"}</span>
           <span>${formatSize(f.size)}</span>
