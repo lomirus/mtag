@@ -188,6 +188,20 @@ fn parse_browse_query(raw: &str) -> FileFilter {
                 }
             }
             "untagged" => filter.untagged_only = val == "1" || val.eq_ignore_ascii_case("true"),
+            "min_duration" | "min_dur" => {
+                filter.min_duration_sec = val
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite() && *v >= 0.0);
+            }
+            "max_duration" | "max_dur" => {
+                filter.max_duration_sec = val
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite() && *v >= 0.0);
+            }
             "collapse_series" => {
                 filter.collapse_series = val == "1" || val.eq_ignore_ascii_case("true")
             }
@@ -342,5 +356,26 @@ pub(super) async fn api_reveal_folder(
         },
         Ok(None) => err_response(StatusCode::NOT_FOUND, "Folder not found"),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_browse_query;
+
+    #[test]
+    fn parse_browse_query_handles_duration_bounds() {
+        let f = parse_browse_query("min_duration=300&max_duration=1800&collapse_series=1");
+        assert_eq!(f.min_duration_sec, Some(300.0));
+        assert_eq!(f.max_duration_sec, Some(1800.0));
+        assert!(f.collapse_series);
+
+        let f_short = parse_browse_query("min_dur=45.5&max_dur=90");
+        assert_eq!(f_short.min_duration_sec, Some(45.5));
+        assert_eq!(f_short.max_duration_sec, Some(90.0));
+
+        let f_invalid = parse_browse_query("min_duration=-10&max_duration=NaN");
+        assert_eq!(f_invalid.min_duration_sec, None);
+        assert_eq!(f_invalid.max_duration_sec, None);
     }
 }

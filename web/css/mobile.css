@@ -468,6 +468,21 @@
     -webkit-tap-highlight-color: transparent;
   }
 
+  .duration-slider-wrap {
+    height: 30px;
+  }
+
+  .duration-range-input::-webkit-slider-thumb {
+    width: 18px;
+    height: 18px;
+    margin-top: -7px;
+  }
+
+  .duration-range-input::-moz-range-thumb {
+    width: 18px;
+    height: 18px;
+  }
+
   /* Main content area */
   .content-area {
     padding: 10px 12px 24px;

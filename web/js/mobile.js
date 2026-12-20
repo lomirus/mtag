@@ -86,10 +86,12 @@ export function syncMobileTagModeUI() {
 }
 
 export function syncMobileUiState() {
-  // Active tag filter count badge on the topbar menu button
+  // Active filter count badge on the topbar menu button
+  const hasDurationFilter = state.minDurationSec != null || state.maxDurationSec != null;
   const badge = $("mobile-filter-badge");
   if (badge) {
-    const filterCount = state.tagsAll.length + state.tagsExclude.length;
+    const filterCount =
+      state.tagsAll.length + state.tagsExclude.length + (hasDurationFilter ? 1 : 0);
     if (filterCount > 0) {
       badge.textContent = String(filterCount);
       badge.classList.remove("hidden");
@@ -105,6 +107,7 @@ export function syncMobileUiState() {
     const hasFilterOrFolder =
       state.tagsAll.length > 0 ||
       state.tagsExclude.length > 0 ||
+      hasDurationFilter ||
       Boolean(state.query.trim()) ||
       state.folderId != null ||
       state.mode === "untagged";
@@ -179,6 +182,9 @@ function initDrawerSwipeToClose() {
   const onTouchStart = (e) => {
     if (!state.mobileDrawerOpen || !isMobileViewport()) return;
     if (!e.touches || e.touches.length !== 1) return;
+    if (e.target && typeof e.target.closest === "function" && e.target.closest(".duration-slider-wrap")) {
+      return;
+    }
     const touch = e.touches[0];
     tracking = true;
     mode = "pending";

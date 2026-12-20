@@ -339,6 +339,8 @@ async fn main() -> Result<()> {
             dims,
             no_dims,
             untagged,
+            min_duration,
+            max_duration,
             collapse_series,
             sort,
             limit,
@@ -346,6 +348,14 @@ async fn main() -> Result<()> {
             let db = Database::open(&paths.db_path)?;
             let root_id = match root.as_deref() {
                 Some(spec) => Some(db.resolve_root_spec(spec)?),
+                None => None,
+            };
+            let min_duration_sec = match min_duration.as_deref() {
+                Some(raw) => Some(parse_duration_arg(raw)?),
+                None => None,
+            };
+            let max_duration_sec = match max_duration.as_deref() {
+                Some(raw) => Some(parse_duration_arg(raw)?),
                 None => None,
             };
             let filter = FileFilter {
@@ -357,6 +367,8 @@ async fn main() -> Result<()> {
                 has_dims: dims,
                 missing_dims: no_dims,
                 untagged_only: untagged,
+                min_duration_sec,
+                max_duration_sec,
                 collapse_series,
                 sort_by: Some(sort),
                 limit,
@@ -538,5 +550,71 @@ fn format_size(bytes: i64) -> String {
         format!("{:.1} KB", b / KB)
     } else {
         format!("{} B", bytes)
+    }
+}
+
+fn parse_duration_arg(raw: &str) -> Result<f64> {
+    let s = raw.trim().to_ascii_lowercase();
+    if s.is_empty() {
+        return Err(anyhow!("Duration cannot be empty"));
+    }
+    if s.contains(':') {
+        let parts: Vec<&str> = s.split(':').collect();
+        if parts.len() == 2 || parts.len() == 3 {
+            let mut total = 0.0;
+            for p in &parts {
+                let v: f64 = p
+                    .trim()
+                    .parse()
+                    .map_err(|_| anyhow!("Invalid duration '{}'", raw))?;
+                if !v.is_finite() || v < 0.0 {
+                    return Err(anyhow!("Invalid duration '{}'", raw));
+                }
+                total = total * 60.0 + v;
+            }
+            return Ok(total);
+        }
+        return Err(anyhow!("Invalid duration '{}'", raw));
+    }
+    let (num_str, mult) = if let Some(n) = s.strip_suffix("hr") {
+        (n, 3600.0)
+    } else if let Some(n) = s.strip_suffix('h') {
+        (n, 3600.0)
+    } else if let Some(n) = s.strip_suffix("min") {
+        (n, 60.0)
+    } else if let Some(n) = s.strip_suffix('m') {
+        (n, 60.0)
+    } else if let Some(n) = s.strip_suffix("sec") {
+        (n, 1.0)
+    } else if let Some(n) = s.strip_suffix('s') {
+        (n, 1.0)
+    } else {
+        (s.as_str(), 1.0)
+    };
+    let val: f64 = num_str
+        .trim()
+        .parse()
+        .map_err(|_| anyhow!("Invalid duration '{}' (expected e.g. 300, 5m, 1.5h, 01:30)", raw))?;
+    if !val.is_finite() || val < 0.0 {
+        return Err(anyhow!("Invalid duration '{}'", raw));
+    }
+    Ok(val * mult)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_duration_arg;
+
+    #[test]
+    fn parse_duration_arg_supports_units_and_clock_formats() {
+        assert_eq!(parse_duration_arg("300").unwrap(), 300.0);
+        assert_eq!(parse_duration_arg("90s").unwrap(), 90.0);
+        assert_eq!(parse_duration_arg("5m").unwrap(), 300.0);
+        assert_eq!(parse_duration_arg("1.5h").unwrap(), 5400.0);
+        assert_eq!(parse_duration_arg("01:30").unwrap(), 90.0);
+        assert_eq!(parse_duration_arg("1:02:03").unwrap(), 3723.0);
+        assert!(parse_duration_arg("").is_err());
+        assert!(parse_duration_arg("-5").is_err());
+        assert!(parse_duration_arg("abc").is_err());
     }
 }

@@ -398,3 +398,117 @@ body.resizing * {
   border-color: var(--border-strong);
   background: var(--bg);
 }
+
+/* Duration dual-thumb range slider */
+.duration-range-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.duration-range-label.active {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.duration-slider-wrap {
+  position: relative;
+  height: 22px;
+  margin: 0 6px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.duration-slider-track {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--border);
+  pointer-events: none;
+}
+
+.duration-slider-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.duration-range-input {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  background: transparent;
+  appearance: none;
+  -webkit-appearance: none;
+  pointer-events: none;
+  outline: none;
+}
+
+.duration-range-input::-webkit-slider-runnable-track {
+  height: 4px;
+  background: transparent;
+}
+
+.duration-range-input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: var(--bg);
+  border: 2px solid var(--accent);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.14);
+  cursor: grab;
+  pointer-events: auto;
+  transition: transform 0.1s ease, box-shadow 0.1s ease;
+}
+
+.duration-range-input::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.duration-range-input::-webkit-slider-thumb:active {
+  cursor: grabbing;
+  transform: scale(1.16);
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
+
+.duration-range-input::-moz-range-track {
+  height: 4px;
+  background: transparent;
+}
+
+.duration-range-input::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--bg);
+  border: 2px solid var(--accent);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.14);
+  cursor: grab;
+  pointer-events: auto;
+  transition: transform 0.1s ease, box-shadow 0.1s ease;
+}
+
+.duration-range-input::-moz-range-thumb:hover {
+  transform: scale(1.12);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.duration-range-input::-moz-range-thumb:active {
+  cursor: grabbing;
+  transform: scale(1.16);
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}

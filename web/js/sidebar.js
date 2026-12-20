@@ -3,6 +3,8 @@ import { $, state } from "./state.js";
 import {
   escapeHtml,
   formatDimLabel,
+  formatDuration,
+  formatDurationRangeLabel,
   formatTagFullLabel,
   formatTagValueLabel,
   getDimToneClass,
@@ -13,12 +15,174 @@ import {
   clearAllFilters,
   enterFolder,
   refreshContent,
+  setDurationFilter,
   toggleTagExclude,
   toggleTagInclude,
 } from "./actions.js";
 
 const DIM_AUTO_COLLAPSE_THRESHOLD = 12;
 const DIM_VISIBLE_CAP = 20;
+
+let isDraggingDuration = false;
+
+function clamp(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function durationBoundEquals(a, b) {
+  if (a == null && b == null) return true;
+  if (a == null || b == null) return false;
+  return Math.abs(a - b) < 1e-6;
+}
+
+function paintDurationSlider(valMin, valMax, bounds) {
+  const fill = $("duration-slider-fill");
+  const label = $("duration-range-label");
+  const minInput = $("range-dur-min");
+  const maxInput = $("range-dur-max");
+  const span = Math.max(1, bounds.max - bounds.min);
+  const leftPct = clamp(((valMin - bounds.min) / span) * 100, 0, 100);
+  const rightPct = clamp(((valMax - bounds.min) / span) * 100, 0, 100);
+
+  if (fill) {
+    fill.style.left = `${leftPct}%`;
+    fill.style.width = `${Math.max(0, rightPct - leftPct)}%`;
+  }
+
+  const isFiltered = valMin > bounds.min || valMax < bounds.max;
+  if (label) {
+    label.textContent = `${formatDuration(valMin)} – ${formatDuration(valMax)}`;
+    label.classList.toggle("active", isFiltered);
+  }
+
+  // Keep left thumb reachable when both thumbs meet near the right end
+  if (minInput && maxInput) {
+    minInput.style.zIndex = valMin >= bounds.min + span * 0.5 ? "3" : "2";
+    maxInput.style.zIndex = valMin >= bounds.min + span * 0.5 ? "2" : "3";
+  }
+}
+
+export function syncDurationFilterUI() {
+  const section = $("duration-filter-section");
+  const minInput = $("range-dur-min");
+  const maxInput = $("range-dur-max");
+  if (!section || !minInput || !maxInput) return;
+
+  const bounds = state.durationBounds;
+  if (!bounds || bounds.max <= bounds.min) {
+    section.classList.add("hidden");
+    return;
+  }
+
+  section.classList.remove("hidden");
+  if (isDraggingDuration) return;
+
+  minInput.min = String(bounds.min);
+  minInput.max = String(bounds.max);
+  maxInput.min = String(bounds.min);
+  maxInput.max = String(bounds.max);
+
+  let curMin =
+    state.minDurationSec != null
+      ? clamp(Math.round(state.minDurationSec), bounds.min, bounds.max)
+      : bounds.min;
+  let curMax =
+    state.maxDurationSec != null
+      ? clamp(Math.round(state.maxDurationSec), bounds.min, bounds.max)
+      : bounds.max;
+  if (curMin > curMax) {
+    curMax = curMin;
+  }
+
+  minInput.value = String(curMin);
+  maxInput.value = String(curMax);
+  paintDurationSlider(curMin, curMax, bounds);
+}
+
+export function initDurationFilterEvents() {
+  const wrap = $("duration-slider-wrap");
+  const minInput = $("range-dur-min");
+  const maxInput = $("range-dur-max");
+  if (!wrap || !minInput || !maxInput) return;
+
+  let durTimer = null;
+
+  const commitSlider = ({ replaceUrl = true } = {}) => {
+    const bounds = state.durationBounds;
+    if (!bounds || bounds.max <= bounds.min) return;
+    const valMin = Number(minInput.value);
+    const valMax = Number(maxInput.value);
+    const nextMin = valMin <= bounds.min ? null : valMin;
+    const nextMax = valMax >= bounds.max ? null : valMax;
+    if (
+      durationBoundEquals(state.minDurationSec, nextMin) &&
+      durationBoundEquals(state.maxDurationSec, nextMax)
+    ) {
+      return;
+    }
+    setDurationFilter(nextMin, nextMax, { replaceUrl });
+  };
+
+  const handleRangeInput = (changed) => {
+    const bounds = state.durationBounds;
+    if (!bounds || bounds.max <= bounds.min) return;
+    let valMin = Number(minInput.value);
+    let valMax = Number(maxInput.value);
+    if (changed === "min" && valMin > valMax) {
+      valMin = valMax;
+      minInput.value = String(valMin);
+    } else if (changed === "max" && valMax < valMin) {
+      valMax = valMin;
+      maxInput.value = String(valMax);
+    }
+    paintDurationSlider(valMin, valMax, bounds);
+    clearTimeout(durTimer);
+    durTimer = setTimeout(() => commitSlider({ replaceUrl: true }), 160);
+  };
+
+  const startDrag = () => {
+    isDraggingDuration = true;
+  };
+  const endDrag = () => {
+    if (!isDraggingDuration) return;
+    isDraggingDuration = false;
+  };
+
+  minInput.addEventListener("pointerdown", startDrag);
+  maxInput.addEventListener("pointerdown", startDrag);
+  window.addEventListener("pointerup", endDrag);
+  window.addEventListener("pointercancel", endDrag);
+
+  minInput.addEventListener("input", () => handleRangeInput("min"));
+  maxInput.addEventListener("input", () => handleRangeInput("max"));
+
+  for (const input of [minInput, maxInput]) {
+    input.addEventListener("change", () => {
+      isDraggingDuration = false;
+      clearTimeout(durTimer);
+      commitSlider({ replaceUrl: true });
+    });
+  }
+
+  wrap.addEventListener("pointerdown", (e) => {
+    if (e.target === minInput || e.target === maxInput) return;
+    const bounds = state.durationBounds;
+    if (!bounds || bounds.max <= bounds.min) return;
+    const rect = wrap.getBoundingClientRect();
+    const ratio = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+    const target = Math.round(bounds.min + ratio * (bounds.max - bounds.min));
+    const curMin = Number(minInput.value);
+    const curMax = Number(maxInput.value);
+    if (Math.abs(target - curMin) <= Math.abs(target - curMax)) {
+      minInput.value = String(Math.min(target, curMax));
+    } else {
+      maxInput.value = String(Math.max(target, curMin));
+    }
+    paintDurationSlider(Number(minInput.value), Number(maxInput.value), bounds);
+    clearTimeout(durTimer);
+    commitSlider({ replaceUrl: false });
+  });
+}
 
 export function renderRootSwitcher() {
   const section = $("root-switcher-section");
@@ -366,6 +530,10 @@ export function renderActiveFiltersBar() {
   if (state.mode === "untagged") {
     pills.push(`<span class="active-pill">${escapeHtml(t("filterUntaggedOnly"))} <button data-clear="untagged">&times;</button></span>`);
   }
+  if (state.minDurationSec != null || state.maxDurationSec != null) {
+    const range = formatDurationRangeLabel(state.minDurationSec, state.maxDurationSec);
+    pills.push(`<span class="active-pill include">${escapeHtml(t("filterDuration", { range }))} <button data-clear="duration">&times;</button></span>`);
+  }
   for (const tag of state.tagsAll) {
     pills.push(`<span class="active-pill include">${escapeHtml(t("filterInclude", { tag: formatTagFullLabel(tag) }))} <button data-clear-inc="${escapeHtml(tag)}">&times;</button></span>`);
   }
@@ -391,6 +559,11 @@ export function renderActiveFiltersBar() {
     b.addEventListener("click", () => {
       const key = b.dataset.clear;
       if (key === "untagged") state.mode = state.folderId ? "folder" : "all";
+      if (key === "duration") {
+        state.minDurationSec = null;
+        state.maxDurationSec = null;
+        syncDurationFilterUI();
+      }
       if (key === "query") {
         state.query = "";
         $("search-input").value = "";

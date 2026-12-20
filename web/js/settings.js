@@ -334,6 +334,8 @@ export function renderSettingsRoots() {
         $("search-input").value = "";
         state.tagsAll = [];
         state.tagsExclude = [];
+        state.minDurationSec = null;
+        state.maxDurationSec = null;
         state.selectedFileId = null;
         state.selectedFile = null;
         state.selectedFolderId = null;

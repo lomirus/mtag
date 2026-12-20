@@ -497,3 +497,258 @@ fn recursive_folder_browse_flattens_files_and_collapses_only_descendant_series()
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn duration_filter_uses_total_duration_for_series_and_file_duration_for_standalone() {
+    let uniq = format!(
+        "mtag_test_dur_filter_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let base = std::env::temp_dir().join(&uniq);
+    let lib_dir = base.join("library");
+    let thumbs_dir = base.join("thumbs");
+    let db_path = base.join("mtag.sqlite");
+    std::fs::create_dir_all(&lib_dir).unwrap();
+    std::fs::create_dir_all(&thumbs_dir).unwrap();
+
+    let db = Database::open(&db_path).unwrap();
+    let root_id = db
+        .add_or_get_root(&lib_dir.to_string_lossy(), Some("library"))
+        .unwrap()
+        .id;
+    let root_folder_id = db.ensure_folder(root_id, None, "", "library").unwrap();
+    let series_long_id = db
+        .ensure_folder(root_id, Some(root_folder_id), "series_long", "series_long")
+        .unwrap();
+    let series_short_id = db
+        .ensure_folder(root_id, Some(root_folder_id), "series_short", "series_short")
+        .unwrap();
+    let series_nested_id = db
+        .ensure_folder(root_id, Some(root_folder_id), "series_nested", "series_nested")
+        .unwrap();
+    let season1_id = db
+        .ensure_folder(
+            root_id,
+            Some(series_nested_id),
+            "series_nested/season_1",
+            "season_1",
+        )
+        .unwrap();
+    let season2_id = db
+        .ensure_folder(
+            root_id,
+            Some(series_nested_id),
+            "series_nested/season_2",
+            "season_2",
+        )
+        .unwrap();
+    let series_images_id = db
+        .ensure_folder(root_id, Some(root_folder_id), "series_images", "series_images")
+        .unwrap();
+
+    db.set_folder_series(series_long_id, true).unwrap();
+    db.set_folder_series(series_short_id, true).unwrap();
+    db.set_folder_series(series_nested_id, true).unwrap();
+    db.set_folder_series(season1_id, false).unwrap();
+    db.set_folder_series(season2_id, false).unwrap();
+    db.set_folder_series(series_images_id, true).unwrap();
+
+    db.add_folder_tags(series_long_id, &["genre:drama".to_string()], "manual")
+        .unwrap();
+    db.add_folder_tags(series_short_id, &["genre:comedy".to_string()], "manual")
+        .unwrap();
+
+    let add_file = |folder_id: i64, rel: &str, name: &str, media_type: &str, dur: Option<f64>| {
+        let ext = name.rsplit('.').next().unwrap_or("mp4");
+        db.upsert_file(&UpsertFileInput {
+            root_id,
+            folder_id,
+            rel_path: rel.to_string(),
+            filename: name.to_string(),
+            ext: ext.to_string(),
+            media_type: media_type.to_string(),
+            size: 1024,
+            mtime: 1000,
+            md5: None,
+            quick_hash: None,
+            width: Some(1920),
+            height: Some(1080),
+            duration_sec: dur,
+            video_codec: None,
+            audio_codec: None,
+            episode_num: None,
+        })
+        .unwrap()
+    };
+
+    // Standalone files: 120s, 900s, 3600s, plus an image with no duration
+    add_file(root_folder_id, "short_clip.mp4", "short_clip.mp4", "video", Some(120.0));
+    add_file(root_folder_id, "mid_clip.mp4", "mid_clip.mp4", "video", Some(900.0));
+    add_file(root_folder_id, "long_movie.mp4", "long_movie.mp4", "video", Some(3600.0));
+    add_file(root_folder_id, "poster.jpg", "poster.jpg", "image", None);
+
+    // series_long: 3 episodes (400s + 600s + 800s = 1800s total)
+    add_file(series_long_id, "series_long/ep01.mp4", "ep01.mp4", "video", Some(400.0));
+    add_file(series_long_id, "series_long/ep02.mp4", "ep02.mp4", "video", Some(600.0));
+    add_file(series_long_id, "series_long/ep03.mp4", "ep03.mp4", "video", Some(800.0));
+
+    // series_short: 2 episodes x 100s = 200s total
+    add_file(series_short_id, "series_short/ep01.mp4", "ep01.mp4", "video", Some(100.0));
+    add_file(series_short_id, "series_short/ep02.mp4", "ep02.mp4", "video", Some(100.0));
+
+    // series_nested: season_1 (2 x 500s) + season_2 (2 x 500s) = 2000s total
+    add_file(season1_id, "series_nested/season_1/ep01.mp4", "ep01.mp4", "video", Some(500.0));
+    add_file(season1_id, "series_nested/season_1/ep02.mp4", "ep02.mp4", "video", Some(500.0));
+    add_file(season2_id, "series_nested/season_2/ep01.mp4", "ep01.mp4", "video", Some(500.0));
+    add_file(season2_id, "series_nested/season_2/ep02.mp4", "ep02.mp4", "video", Some(500.0));
+
+    // series_images: no duration
+    add_file(series_images_id, "series_images/img01.jpg", "img01.jpg", "image", None);
+
+    // 1. Collapsed browse with min=1500s: matches long_movie (3600s), series_long (1800s), series_nested (2000s)
+    let res = db
+        .browse(
+            &FileFilter {
+                root_id: Some(root_id),
+                recursive: true,
+                collapse_series: true,
+                min_duration_sec: Some(1500.0),
+                ..Default::default()
+            },
+            &thumbs_dir,
+        )
+        .unwrap();
+    // Duration bounds stay at full pre-duration-filter range (short_clip 120s .. long_movie 3600s)
+    assert_eq!(res.duration_min_sec, Some(120.0));
+    assert_eq!(res.duration_max_sec, Some(3600.0));
+    let series_ids: HashSet<i64> = res.series_cards.iter().map(|s| s.folder_id).collect();
+    assert_eq!(series_ids, HashSet::from([series_long_id, series_nested_id]));
+    let file_names: Vec<&str> = res.files.iter().map(|f| f.filename.as_str()).collect();
+    assert_eq!(file_names, vec!["long_movie.mp4"]);
+    // Facets exclude series_short's genre:comedy because series_short (200s) was filtered out
+    let facet_fulls: HashSet<&str> = res.facets.iter().map(|f| f.full.as_str()).collect();
+    assert!(facet_fulls.contains("genre:drama"));
+    assert!(!facet_fulls.contains("genre:comedy"));
+
+    // 1b. Filtering by a tag in collapsed mode narrows bounds to that tag's series total (1800s)
+    let res_drama = db
+        .browse(
+            &FileFilter {
+                root_id: Some(root_id),
+                recursive: true,
+                collapse_series: true,
+                tags_all: vec!["genre:drama".to_string()],
+                ..Default::default()
+            },
+            &thumbs_dir,
+        )
+        .unwrap();
+    assert_eq!(res_drama.duration_min_sec, Some(1800.0));
+    assert_eq!(res_drama.duration_max_sec, Some(1800.0));
+
+    // 1c. Image-only folder reports None bounds
+    let res_images = db
+        .browse(
+            &FileFilter {
+                root_id: Some(root_id),
+                folder_id: Some(series_images_id),
+                recursive: true,
+                collapse_series: true,
+                ..Default::default()
+            },
+            &thumbs_dir,
+        )
+        .unwrap();
+    assert_eq!(res_images.duration_min_sec, None);
+    assert_eq!(res_images.duration_max_sec, None);
+
+    // 2. Max duration filter (<= 300s) when collapsed: excludes images, includes short_clip (120s) & series_short (200s)
+    let res_short = db
+        .browse(
+            &FileFilter {
+                root_id: Some(root_id),
+                recursive: true,
+                collapse_series: true,
+                max_duration_sec: Some(300.0),
+                ..Default::default()
+            },
+            &thumbs_dir,
+        )
+        .unwrap();
+    let short_series: Vec<i64> = res_short.series_cards.iter().map(|s| s.folder_id).collect();
+    assert_eq!(short_series, vec![series_short_id]);
+    let short_files: Vec<&str> = res_short.files.iter().map(|f| f.filename.as_str()).collect();
+    assert_eq!(short_files, vec!["short_clip.mp4"]);
+
+    // 3. Uncollapsed browse uses each file's own duration (and per-file bounds 100s .. 3600s)
+    let res_flat = db
+        .browse(
+            &FileFilter {
+                root_id: Some(root_id),
+                recursive: true,
+                collapse_series: false,
+                min_duration_sec: Some(550.0),
+                max_duration_sec: Some(950.0),
+                ..Default::default()
+            },
+            &thumbs_dir,
+        )
+        .unwrap();
+    assert!(res_flat.series_cards.is_empty());
+    assert_eq!(res_flat.duration_min_sec, Some(100.0));
+    assert_eq!(res_flat.duration_max_sec, Some(3600.0));
+    // Matches mid_clip (900s) + series_long/ep02 (600s) + series_long/ep03 (800s)
+    let mut flat_rels: Vec<&str> = res_flat.files.iter().map(|f| f.rel_path.as_str()).collect();
+    flat_rels.sort();
+    assert_eq!(
+        flat_rels,
+        vec!["mid_clip.mp4", "series_long/ep02.mp4", "series_long/ep03.mp4"]
+    );
+
+    // 4. Inside a series folder, episodes are uncollapsed so each episode uses its own duration
+    let res_in_series = db
+        .browse(
+            &FileFilter {
+                root_id: Some(root_id),
+                folder_id: Some(series_long_id),
+                recursive: true,
+                collapse_series: true,
+                min_duration_sec: Some(500.0),
+                ..Default::default()
+            },
+            &thumbs_dir,
+        )
+        .unwrap();
+    assert_eq!(res_in_series.duration_min_sec, Some(400.0));
+    assert_eq!(res_in_series.duration_max_sec, Some(800.0));
+    let mut in_series_names: Vec<&str> = res_in_series
+        .files
+        .iter()
+        .map(|f| f.filename.as_str())
+        .collect();
+    in_series_names.sort();
+    assert_eq!(in_series_names, vec!["ep02.mp4", "ep03.mp4"]);
+
+    // 5. Inverted bounds (min > max) return empty cleanly
+    let res_empty = db
+        .browse(
+            &FileFilter {
+                root_id: Some(root_id),
+                recursive: true,
+                collapse_series: true,
+                min_duration_sec: Some(2000.0),
+                max_duration_sec: Some(1000.0),
+                ..Default::default()
+            },
+            &thumbs_dir,
+        )
+        .unwrap();
+    assert!(res_empty.series_cards.is_empty());
+    assert!(res_empty.files.is_empty());
+
+    let _ = std::fs::remove_dir_all(&base);
+}

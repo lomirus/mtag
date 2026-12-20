@@ -11,6 +11,7 @@ import {
   renderTagFacets,
   renderTagSuggestions,
   revealFolderInTree,
+  syncDurationFilterUI,
   syncFolderTreeActive,
   syncTagFacetClasses,
 } from "./sidebar.js";
@@ -43,11 +44,13 @@ export async function refreshMeta() {
     state.folders = [];
     state.tags = [];
     state.facetTags = [];
+    state.durationBounds = null;
     state.rootRules = [];
     $("stat-all").textContent = "0";
     $("stat-untagged").textContent = "0";
     renderRootSwitcher();
     renderFolderTree();
+    syncDurationFilterUI();
     renderTagFacets();
     renderTagSuggestions();
     renderSettingsRoots();
@@ -104,6 +107,8 @@ export async function refreshContent() {
   params.set("recursive", "1");
   if (state.query.trim()) params.set("q", state.query.trim());
   if (state.mode === "untagged") params.set("untagged", "1");
+  if (state.minDurationSec != null) params.set("min_duration", String(state.minDurationSec));
+  if (state.maxDurationSec != null) params.set("max_duration", String(state.maxDurationSec));
   if (state.collapseSeries) params.set("collapse_series", "1");
   params.set("sort_by", state.sortBy);
   params.set("sort_dir", state.sortDir);
@@ -138,6 +143,18 @@ export async function refreshContent() {
   if (Array.isArray(data.facets)) {
     state.facetTags = data.facets;
   }
+  if (
+    typeof data.duration_min_sec === "number" &&
+    typeof data.duration_max_sec === "number" &&
+    Number.isFinite(data.duration_min_sec) &&
+    Number.isFinite(data.duration_max_sec)
+  ) {
+    const min = Math.floor(data.duration_min_sec);
+    const max = Math.ceil(data.duration_max_sec);
+    state.durationBounds = max > min ? { min, max } : null;
+  } else {
+    state.durationBounds = null;
+  }
 
   // Restore selection if returning via history or breadcrumb
   if (state.pendingSelection) {
@@ -170,6 +187,7 @@ export async function refreshContent() {
 
   renderQuickViews();
   syncFolderTreeActive();
+  syncDurationFilterUI();
   renderTagFacets();
   renderBreadcrumbs();
   renderActiveFiltersBar();
@@ -191,6 +209,7 @@ export function rerenderDynamicViews() {
   renderRootSwitcher();
   renderQuickViews();
   renderFolderTree();
+  syncDurationFilterUI();
   renderTagFacets();
   renderBreadcrumbs();
   renderActiveFiltersBar();
@@ -230,6 +249,9 @@ export async function switchRoot(newRootId, { pushHistory = true } = {}) {
   $("search-input").value = "";
   state.tagsAll = [];
   state.tagsExclude = [];
+  state.minDurationSec = null;
+  state.maxDurationSec = null;
+  state.durationBounds = null;
   state.selectedFileId = null;
   state.selectedFile = null;
   state.selectedFolderId = null;
@@ -263,6 +285,8 @@ export function locateFolder(folderId, { highlightTagId = null, clearFilters = f
     $("search-input").value = "";
     state.tagsAll = [];
     state.tagsExclude = [];
+    state.minDurationSec = null;
+    state.maxDurationSec = null;
   }
   state.mode = "folder";
   state.folderId = folderId;
@@ -277,6 +301,17 @@ export function locateFolder(folderId, { highlightTagId = null, clearFilters = f
 }
 
 export function enterFolder(folderId) {
+  const targetFolder = state.folders.find((f) => f.id === folderId);
+  if (
+    targetFolder?.is_series &&
+    state.collapseSeries &&
+    (state.minDurationSec != null || state.maxDurationSec != null)
+  ) {
+    // Duration filter on a collapsed view targeted total series duration;
+    // reset it for the new episode view (browser Back restores the previous filter).
+    state.minDurationSec = null;
+    state.maxDurationSec = null;
+  }
   state.mode = "folder";
   state.folderId = folderId;
   state.selectedFileId = null;
@@ -333,6 +368,15 @@ export function toggleTagExclude(full) {
   refreshContent();
 }
 
+export function setDurationFilter(minSec, maxSec, { replaceUrl = false } = {}) {
+  state.minDurationSec = minSec != null && Number.isFinite(minSec) && minSec >= 0 ? minSec : null;
+  state.maxDurationSec = maxSec != null && Number.isFinite(maxSec) && maxSec >= 0 ? maxSec : null;
+  syncUrl({ replace: replaceUrl });
+  syncDurationFilterUI();
+  syncMobileUiState();
+  refreshContent();
+}
+
 export function clearAllFilters() {
   state.query = "";
   $("search-input").value = "";
@@ -340,8 +384,11 @@ export function clearAllFilters() {
   if (mobileSearch) mobileSearch.value = "";
   state.tagsAll = [];
   state.tagsExclude = [];
+  state.minDurationSec = null;
+  state.maxDurationSec = null;
   if (state.mode === "untagged") state.mode = state.folderId ? "folder" : "all";
   syncUrl();
+  syncDurationFilterUI();
   syncTagFacetClasses();
   syncMobileUiState();
   refreshContent();

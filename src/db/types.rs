@@ -160,6 +160,10 @@ pub struct BrowseResult {
     pub files: Vec<FileEntry>,
     pub total_files: usize,
     pub facets: Vec<TagSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_min_sec: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_max_sec: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -175,6 +179,10 @@ pub struct FileFilter {
     #[serde(default)]
     pub missing_dims: Vec<String>,
     pub untagged_only: bool,
+    #[serde(default)]
+    pub min_duration_sec: Option<f64>,
+    #[serde(default)]
+    pub max_duration_sec: Option<f64>,
     pub collapse_series: bool,
     pub sort_by: Option<String>,
     pub sort_dir: Option<String>,

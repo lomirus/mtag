@@ -106,6 +106,15 @@ export function formatDuration(sec) {
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
 }
 
+export function formatDurationRangeLabel(minSec, maxSec) {
+  const hasMin = minSec != null;
+  const hasMax = maxSec != null;
+  if (!hasMin && !hasMax) return "";
+  if (!hasMin) return `≤ ${formatDuration(maxSec)}`;
+  if (!hasMax) return `≥ ${formatDuration(minSec)}`;
+  return `${formatDuration(minSec)}–${formatDuration(maxSec)}`;
+}
+
 export function escapeHtml(str) {
   return String(str ?? "")
     .replaceAll("&", "&amp;")

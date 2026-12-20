@@ -305,6 +305,8 @@ export function renderCheckModal() {
       $("search-input").value = "";
       state.tagsAll = [];
       state.tagsExclude = [];
+      state.minDurationSec = null;
+      state.maxDurationSec = null;
       state.mode = issue.folder_id != null ? "folder" : "all";
       state.folderId = issue.folder_id ?? null;
       state.pendingSelection = { fileId: issue.file_id, folderId: null };

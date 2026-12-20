@@ -161,6 +161,37 @@
           <div id="folder-tree" class="folder-tree"></div>
         </section>
 
+        <section class="side-section hidden" id="duration-filter-section">
+          <div class="side-title-row">
+            <span
+              class="side-title"
+              data-i18n="sideDuration"
+              data-i18n-title="durationSeriesHintTitle"
+              title="Filter by duration (uses total duration when series are collapsed, or per-file duration when expanded)"
+            >DURATION</span>
+            <span id="duration-range-label" class="duration-range-label"></span>
+          </div>
+          <div class="duration-slider-wrap" id="duration-slider-wrap">
+            <div class="duration-slider-track">
+              <div class="duration-slider-fill" id="duration-slider-fill"></div>
+            </div>
+            <input
+              type="range"
+              id="range-dur-min"
+              class="duration-range-input"
+              step="1"
+              aria-label="Minimum duration"
+            />
+            <input
+              type="range"
+              id="range-dur-max"
+              class="duration-range-input"
+              step="1"
+              aria-label="Maximum duration"
+            />
+          </div>
+        </section>
+
         <section class="side-section">
           <div class="side-title-row">
             <span class="side-title" data-i18n="sideTags">TAGS</span>

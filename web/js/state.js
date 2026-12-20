@@ -5,6 +5,9 @@ export const state = {
   query: "",
   tagsAll: [],
   tagsExclude: [],
+  minDurationSec: null,
+  maxDurationSec: null,
+  durationBounds: null, // { min, max } in integer seconds for current list
   collapseSeries: true,
   sortBy: "episode",
   sortDir: "asc",

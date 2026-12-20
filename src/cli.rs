@@ -35,6 +35,7 @@ EXAMPLES:
   mtag --json list --untagged --limit 20
   mtag list --tag genre:scifi --tag actor:Alice --no-tag status:archived
   mtag list --root 1 --dim actor --no-dim genre --collapse-series
+  mtag list --collapse-series --min-duration 30m --max-duration 2h
   mtag --json list --collapse-series --sort name";
 
 const FOLDERS_AFTER_LONG_HELP: &str = "\
@@ -281,6 +282,12 @@ pub enum Commands {
         /// Only show files without any effective tags (useful for AI pipelines)
         #[arg(long)]
         untagged: bool,
+        /// Minimum duration (seconds, or with suffix like 90s / 5m / 1.5h / mm:ss; uses total duration when series are collapsed)
+        #[arg(long)]
+        min_duration: Option<String>,
+        /// Maximum duration (seconds, or with suffix like 600s / 30m / 2h / mm:ss; uses total duration when series are collapsed)
+        #[arg(long)]
+        max_duration: Option<String>,
         /// Collapse folders marked as series into single entries
         #[arg(long)]
         collapse_series: bool,

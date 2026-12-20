@@ -373,6 +373,38 @@ impl Database {
             .map(|s| s.trim().to_lowercase())
             .filter(|s| !s.is_empty());
 
+        let min_dur = filter
+            .min_duration_sec
+            .filter(|v| v.is_finite() && *v >= 0.0);
+        let max_dur = filter
+            .max_duration_sec
+            .filter(|v| v.is_finite() && *v >= 0.0);
+        let has_duration_filter = min_dur.is_some() || max_dur.is_some();
+        if let (Some(mn), Some(mx)) = (min_dur, max_dur) {
+            if mn > mx {
+                impossible_required = true;
+            }
+        }
+        let matches_duration = |dur: Option<f64>| -> bool {
+            if !has_duration_filter {
+                return true;
+            }
+            let Some(d) = dur.filter(|v| v.is_finite() && *v > 0.0) else {
+                return false;
+            };
+            if let Some(min) = min_dur {
+                if d < min {
+                    return false;
+                }
+            }
+            if let Some(max) = max_dur {
+                if d > max {
+                    return false;
+                }
+            }
+            true
+        };
+
         let current_in_series = filter
             .folder_id
             .and_then(|fid| ctx.nearest_series.get(&fid).copied().flatten())
@@ -385,6 +417,60 @@ impl Database {
         let mut series_accums: HashMap<i64, SeriesAccum> = HashMap::new();
         let mut facet_counts: HashMap<i64, usize> = HashMap::new();
         let mut tag_buf: HashSet<i64> = HashSet::with_capacity(16);
+        let mut duration_min_sec: Option<f64> = None;
+        let mut duration_max_sec: Option<f64> = None;
+        let mut record_duration_bound = |dur: f64| {
+            if dur.is_finite() && dur > 0.0 {
+                duration_min_sec = Some(match duration_min_sec {
+                    Some(cur) => cur.min(dur),
+                    None => dur,
+                });
+                duration_max_sec = Some(match duration_max_sec {
+                    Some(cur) => cur.max(dur),
+                    None => dur,
+                });
+            }
+        };
+
+        let mut accept_file = |f: FileRaw, collapsed_series_id: Option<i64>, tags: &[i64]| {
+            for &tid in tags {
+                *facet_counts.entry(tid).or_default() += 1;
+            }
+
+            if let Some(target_fid) = filter.folder_id {
+                if !filter.recursive && f.folder_id != target_fid {
+                    return;
+                }
+            }
+
+            if let Some(sfid) = collapsed_series_id {
+                let has_thumb = thumb_ids.contains(&f.id);
+                let acc = series_accums.entry(sfid).or_default();
+                acc.episode_count += 1;
+                acc.total_size += f.size;
+                acc.total_duration_sec += f.duration_sec.unwrap_or(0.0);
+                let replace_cover = match &acc.cover_choice {
+                    None => true,
+                    Some((best_has_thumb, best_name, _)) => {
+                        (has_thumb && !*best_has_thumb)
+                            || (has_thumb == *best_has_thumb
+                                && natural_cmp(&f.filename, best_name)
+                                    == std::cmp::Ordering::Less)
+                    }
+                };
+                if replace_cover {
+                    acc.cover_choice = Some((has_thumb, f.filename, f.id));
+                }
+                for &tid in tags {
+                    if tid > 0 {
+                        acc.tag_ids.insert(tid);
+                    }
+                }
+                return;
+            }
+
+            raw_standalone.push(f);
+        };
 
         if !impossible_required {
             let all_rows: Vec<FileRaw> = if let Some(rid) = filter.root_id {
@@ -408,6 +494,11 @@ impl Database {
                 stmt.query_map([], map_file_raw)?
                     .collect::<rusqlite::Result<Vec<_>>>()?
             };
+
+            let mut series_duration_candidates: Vec<(FileRaw, i64, Vec<i64>)> = Vec::new();
+            let mut series_duration_totals: HashMap<i64, f64> = HashMap::new();
+            let mut visible_series_ids: HashSet<i64> = HashSet::new();
+            let mut tag_vec_buf: Vec<i64> = Vec::with_capacity(16);
 
             for f in all_rows {
                 if let Some(ref set) = subtree_folders {
@@ -479,45 +570,56 @@ impl Database {
                     }
                 }
 
-                for &tid in &tag_buf {
-                    *facet_counts.entry(tid).or_default() += 1;
-                }
+                let visible_in_view = match filter.folder_id {
+                    Some(target_fid) => filter.recursive || f.folder_id == target_fid,
+                    None => true,
+                };
+                let collapsed_series_id = if do_collapse {
+                    ctx.nearest_series.get(&f.folder_id).copied().flatten()
+                } else {
+                    None
+                };
 
-                if let Some(target_fid) = filter.folder_id {
-                    if !filter.recursive && f.folder_id != target_fid {
-                        continue;
+                if let Some(sfid) = collapsed_series_id {
+                    if let Some(d) = f.duration_sec.filter(|v| v.is_finite() && *v > 0.0) {
+                        *series_duration_totals.entry(sfid).or_default() += d;
+                    }
+                    if visible_in_view {
+                        visible_series_ids.insert(sfid);
+                    }
+                    if has_duration_filter {
+                        series_duration_candidates.push((f, sfid, tag_buf.iter().copied().collect()));
+                    } else {
+                        tag_vec_buf.clear();
+                        tag_vec_buf.extend(tag_buf.iter().copied());
+                        accept_file(f, Some(sfid), &tag_vec_buf);
+                    }
+                } else {
+                    if visible_in_view {
+                        if let Some(d) = f.duration_sec {
+                            record_duration_bound(d);
+                        }
+                    }
+                    if matches_duration(f.duration_sec) {
+                        tag_vec_buf.clear();
+                        tag_vec_buf.extend(tag_buf.iter().copied());
+                        accept_file(f, None, &tag_vec_buf);
                     }
                 }
+            }
 
-                if do_collapse {
-                    if let Some(Some(sfid)) = ctx.nearest_series.get(&f.folder_id).copied() {
-                        let has_thumb = thumb_ids.contains(&f.id);
-                        let acc = series_accums.entry(sfid).or_default();
-                        acc.episode_count += 1;
-                        acc.total_size += f.size;
-                        acc.total_duration_sec += f.duration_sec.unwrap_or(0.0);
-                        let replace_cover = match &acc.cover_choice {
-                            None => true,
-                            Some((best_has_thumb, best_name, _)) => {
-                                (has_thumb && !*best_has_thumb)
-                                    || (has_thumb == *best_has_thumb
-                                        && natural_cmp(&f.filename, best_name)
-                                            == std::cmp::Ordering::Less)
-                            }
-                        };
-                        if replace_cover {
-                            acc.cover_choice = Some((has_thumb, f.filename, f.id));
-                        }
-                        for &tid in &tag_buf {
-                            if tid > 0 {
-                                acc.tag_ids.insert(tid);
-                            }
-                        }
-                        continue;
+            for sfid in visible_series_ids {
+                if let Some(&tot) = series_duration_totals.get(&sfid) {
+                    record_duration_bound(tot);
+                }
+            }
+
+            if has_duration_filter {
+                for (f, sfid, tags) in series_duration_candidates {
+                    if matches_duration(series_duration_totals.get(&sfid).copied()) {
+                        accept_file(f, Some(sfid), &tags);
                     }
                 }
-
-                raw_standalone.push(f);
             }
         }
 
@@ -655,7 +757,8 @@ impl Database {
             || !excluded_tags.is_empty()
             || !has_dim_names.is_empty()
             || !missing_dim_names.is_empty()
-            || filter.untagged_only;
+            || filter.untagged_only
+            || has_duration_filter;
 
         let mut subfolders = Vec::new();
         if !filter.recursive && !has_active_filter {
@@ -758,6 +861,8 @@ impl Database {
             files,
             total_files,
             facets,
+            duration_min_sec,
+            duration_max_sec,
         })
     }
 

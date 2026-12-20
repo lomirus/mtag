@@ -15,7 +15,12 @@ import {
   rerenderDynamicViews,
   switchRoot,
 } from "/js/actions.js";
-import { syncFolderTreeActive, syncTagFacetClasses } from "/js/sidebar.js";
+import {
+  initDurationFilterEvents,
+  syncDurationFilterUI,
+  syncFolderTreeActive,
+  syncTagFacetClasses,
+} from "/js/sidebar.js";
 import {
   initContentDelegation,
   refreshListTagCellsInPlace,
@@ -190,6 +195,7 @@ function initEvents() {
       await refreshMeta();
     } else {
       syncFolderTreeActive();
+      syncDurationFilterUI();
       syncTagFacetClasses();
     }
     refreshContent();
@@ -409,6 +415,7 @@ applyStateFromUrl();
 history.replaceState({ navKey: state.navKey }, "", window.location.pathname + window.location.search);
 initPaneResizers();
 initContentDelegation();
+initDurationFilterEvents();
 initEvents();
 loadSettings()
   .then(() => refreshAll())
