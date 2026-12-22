@@ -153,7 +153,8 @@
   transition: border-color 0.12s, box-shadow 0.12s, filter 0.12s;
 }
 
-.tag-removable.tag-locate-btn:hover {
+.tag-removable.tag-locate-btn:hover,
+.tag-removable.inherited.has-inherited-actions:hover {
   border-style: solid;
   border-color: var(--tone-dot, var(--accent));
   filter: brightness(0.97);
@@ -164,13 +165,63 @@
   outline-offset: 1px;
 }
 
+.tag-inherited-main-locate {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: none;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  line-height: inherit;
+  cursor: pointer;
+}
+
+.tag-inherited-main-locate:focus-visible {
+  outline: none;
+}
+
+.tag-removable.inherited:has(.tag-inherited-main-locate:focus-visible),
+.tag-removable.inherited:has(.tag-inherited-locate-btn:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tag-inherited-locate-btn {
+  border: none;
+  background: none;
+  padding: 0 2px;
+  margin: 0;
+  font: inherit;
+  font-size: 10px;
+  line-height: 1.2;
+  color: inherit;
+  opacity: 0.72;
+  white-space: nowrap;
+  cursor: pointer;
+  border-radius: 3px;
+  transition: opacity 0.12s, background 0.12s;
+}
+
+.tag-inherited-locate-btn:hover {
+  opacity: 1;
+  background: rgba(0, 0, 0, 0.06);
+}
+
+.tag-inherited-locate-btn:focus-visible {
+  outline: none;
+}
+
 .tag-inherited-meta {
   font-size: 10px;
   opacity: 0.72;
   white-space: nowrap;
 }
 
-.tag-removable.tag-locate-btn:hover .tag-inherited-meta {
+.tag-removable.tag-locate-btn:hover .tag-inherited-meta,
+.tag-inherited-main-locate:hover .tag-inherited-meta {
   opacity: 1;
 }
 

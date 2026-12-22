@@ -273,6 +273,25 @@ pub struct BatchResult {
     pub folders_updated: usize,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct InheritedTagActionRequest {
+    pub target_type: String, // "file" | "folder"
+    pub target_id: i64,
+    pub source_folder_id: i64,
+    pub tag_id: i64,
+    pub scope: String, // "folder" | "item"
+    #[serde(default)]
+    pub new_value: Option<String>,
+    #[serde(default = "default_source_manual")]
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct InheritedTagActionResult {
+    pub folders_updated: usize,
+    pub files_updated: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct UpsertFileInput {
     pub root_id: i64,

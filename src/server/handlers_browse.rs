@@ -1,5 +1,5 @@
 use super::{AppState, err_response};
-use crate::db::FileFilter;
+use crate::db::{FileFilter, InheritedTagActionRequest};
 use crate::opener::{open_with_system, reveal_in_explorer};
 use axum::Json;
 use axum::extract::{ConnectInfo, Path as AxumPath, RawQuery, State};
@@ -289,6 +289,23 @@ pub(super) async fn api_remove_file_tag(
             let _ = db.delete_unused_tags();
             StatusCode::NO_CONTENT.into_response()
         }
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub(super) async fn api_inherited_tag_action(
+    State(state): State<AppState>,
+    Json(req): Json<InheritedTagActionRequest>,
+) -> Response {
+    let db_arc = state.db.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let mut db = db_arc.lock().unwrap();
+        db.apply_inherited_tag_action(&req)
+    })
+    .await;
+    match result {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => err_response(StatusCode::BAD_REQUEST, e),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }

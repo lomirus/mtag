@@ -1,4 +1,7 @@
-use super::tags::parse_tag_spec;
+use super::tags::{
+    check_intra_list_single_conflicts, load_single_dims, parse_tag_spec, validate_file_single_tag,
+    validate_folder_single_tag,
+};
 use super::types::{BatchOp, BatchResult, UpsertFileInput};
 use super::{Database, join_root_rel, now_ts};
 use crate::media::{extract_episode_num_in_folder, is_pure_episode_or_range_filename};
@@ -612,22 +615,25 @@ impl Database {
             Ok(tx.last_insert_rowid())
         };
 
+        let mut single_dims_cache: HashMap<i64, HashSet<String>> = HashMap::new();
+        let get_single_dims = |tx: &rusqlite::Transaction<'_>,
+                               cache: &mut HashMap<i64, HashSet<String>>,
+                               root_id: i64|
+         -> Result<HashSet<String>> {
+            if let Some(dims) = cache.get(&root_id) {
+                return Ok(dims.clone());
+            }
+            let dims = load_single_dims(tx, root_id)?;
+            cache.insert(root_id, dims.clone());
+            Ok(dims)
+        };
+
+        // Pass 1: apply series overrides and all removals first so replacements in the same batch succeed
         for op in &batch.folder_tags {
             if let Some(is_s) = op.is_series {
                 tx.execute(
                     "UPDATE folders SET is_series = ?1, series_override = 1 WHERE id = ?2",
                     params![if is_s { 1 } else { 0 }, op.folder_id],
-                )?;
-            }
-            for raw in &op.add {
-                let (dim, name) = parse_tag_spec(raw)?;
-                let tid = ensure_tag_tx(&tx, &dim, &name)?;
-                tx.execute(
-                    "INSERT INTO folder_tags (folder_id, tag_id, source, created_at)
-                     VALUES (?1, ?2, ?3, ?4)
-                     ON CONFLICT(folder_id, tag_id) DO UPDATE SET
-                       source = CASE WHEN folder_tags.source = 'manual' THEN 'manual' ELSE excluded.source END",
-                    params![op.folder_id, tid, op.source, ts],
                 )?;
             }
             for raw in &op.remove {
@@ -639,21 +645,9 @@ impl Database {
                     params![op.folder_id, dim, name],
                 )?;
             }
-            res.folders_updated += 1;
         }
 
         for op in &batch.file_tags {
-            for raw in &op.add {
-                let (dim, name) = parse_tag_spec(raw)?;
-                let tid = ensure_tag_tx(&tx, &dim, &name)?;
-                tx.execute(
-                    "INSERT INTO file_tags (file_id, tag_id, source, created_at)
-                     VALUES (?1, ?2, ?3, ?4)
-                     ON CONFLICT(file_id, tag_id) DO UPDATE SET
-                       source = CASE WHEN file_tags.source = 'manual' THEN 'manual' ELSE excluded.source END",
-                    params![op.file_id, tid, op.source, ts],
-                )?;
-            }
             for raw in &op.remove {
                 let (dim, name) = parse_tag_spec(raw)?;
                 tx.execute(
@@ -662,6 +656,82 @@ impl Database {
                        AND tag_id IN (SELECT id FROM tags WHERE dimension = ?2 AND name = ?3)",
                     params![op.file_id, dim, name],
                 )?;
+            }
+        }
+
+        // Pass 2: validate single-value rules and apply all additions
+        for op in &batch.folder_tags {
+            if !op.add.is_empty() {
+                let root_id: i64 = tx
+                    .query_row(
+                        "SELECT root_id FROM folders WHERE id = ?1",
+                        params![op.folder_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .ok_or_else(|| anyhow!("Folder ID {} not found", op.folder_id))?;
+
+                let mut parsed = Vec::with_capacity(op.add.len());
+                for raw in &op.add {
+                    parsed.push(parse_tag_spec(raw)?);
+                }
+                let single_dims = get_single_dims(&tx, &mut single_dims_cache, root_id)?;
+                if !single_dims.is_empty() {
+                    check_intra_list_single_conflicts(&parsed, &single_dims)?;
+                    for (dim, name) in &parsed {
+                        if single_dims.contains(dim) {
+                            validate_folder_single_tag(&tx, op.folder_id, dim, name)?;
+                        }
+                    }
+                }
+                for (dim, name) in &parsed {
+                    let tid = ensure_tag_tx(&tx, dim, name)?;
+                    tx.execute(
+                        "INSERT INTO folder_tags (folder_id, tag_id, source, created_at)
+                         VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT(folder_id, tag_id) DO UPDATE SET
+                           source = CASE WHEN folder_tags.source = 'manual' THEN 'manual' ELSE excluded.source END",
+                        params![op.folder_id, tid, op.source, ts],
+                    )?;
+                }
+            }
+            res.folders_updated += 1;
+        }
+
+        for op in &batch.file_tags {
+            if !op.add.is_empty() {
+                let (root_id, folder_id): (i64, i64) = tx
+                    .query_row(
+                        "SELECT root_id, folder_id FROM files WHERE id = ?1",
+                        params![op.file_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?
+                    .ok_or_else(|| anyhow!("File ID {} not found", op.file_id))?;
+
+                let mut parsed = Vec::with_capacity(op.add.len());
+                for raw in &op.add {
+                    parsed.push(parse_tag_spec(raw)?);
+                }
+                let single_dims = get_single_dims(&tx, &mut single_dims_cache, root_id)?;
+                if !single_dims.is_empty() {
+                    check_intra_list_single_conflicts(&parsed, &single_dims)?;
+                    for (dim, name) in &parsed {
+                        if single_dims.contains(dim) {
+                            validate_file_single_tag(&tx, op.file_id, folder_id, dim, name)?;
+                        }
+                    }
+                }
+                for (dim, name) in &parsed {
+                    let tid = ensure_tag_tx(&tx, dim, name)?;
+                    tx.execute(
+                        "INSERT INTO file_tags (file_id, tag_id, source, created_at)
+                         VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT(file_id, tag_id) DO UPDATE SET
+                           source = CASE WHEN file_tags.source = 'manual' THEN 'manual' ELSE excluded.source END",
+                        params![op.file_id, tid, op.source, ts],
+                    )?;
+                }
             }
             res.files_updated += 1;
         }

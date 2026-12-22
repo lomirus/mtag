@@ -19,9 +19,9 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{Semaphore, watch};
 
 use handlers_browse::{
-    api_add_file_tags, api_add_folder_tags, api_browse, api_get_file, api_list_folders,
-    api_list_tags, api_open_file, api_remove_file_tag, api_remove_folder_tag, api_reveal_file,
-    api_reveal_folder, api_set_children_series, api_set_folder_series,
+    api_add_file_tags, api_add_folder_tags, api_browse, api_get_file, api_inherited_tag_action,
+    api_list_folders, api_list_tags, api_open_file, api_remove_file_tag, api_remove_folder_tag,
+    api_reveal_file, api_reveal_folder, api_set_children_series, api_set_folder_series,
 };
 use handlers_library::{
     api_apply_batch, api_check_library, api_delete_root, api_delete_root_rule, api_fix_library,
@@ -131,6 +131,7 @@ pub async fn run_server(
         .route("/api/check", get(api_check_library))
         .route("/api/check/fix", post(api_fix_library))
         .route("/api/batch", post(api_apply_batch))
+        .route("/api/inherited-tag-action", post(api_inherited_tag_action))
         // Folders & series & folder tags
         .route("/api/folders", get(api_list_folders))
         .route("/api/folders/{id}/series", post(api_set_folder_series))

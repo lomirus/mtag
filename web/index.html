@@ -459,6 +459,33 @@
     </div>
   </div>
 
+  <!-- Inherited tag action scope confirmation modal -->
+  <div id="modal-inherited-tag" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="inherited-tag-modal-title">
+    <div class="modal-card inherited-tag-modal-card">
+      <div class="modal-header">
+        <span id="inherited-tag-modal-title">Remove Inherited Tag</span>
+        <button type="button" class="icon-close" id="btn-close-inherited-tag">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p id="inherited-tag-modal-desc" class="modal-desc"></p>
+        <div class="inherited-choice-list">
+          <button type="button" class="inherited-choice-btn" id="btn-inherited-scope-folder">
+            <span class="inherited-choice-title" id="inherited-scope-folder-title"></span>
+            <span class="inherited-choice-desc" id="inherited-scope-folder-desc"></span>
+          </button>
+          <button type="button" class="inherited-choice-btn" id="btn-inherited-scope-item">
+            <span class="inherited-choice-title" id="inherited-scope-item-title"></span>
+            <span class="inherited-choice-desc" id="inherited-scope-item-desc"></span>
+          </button>
+        </div>
+        <div id="inherited-tag-modal-msg" class="form-msg"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn-ghost" id="btn-cancel-inherited-tag" data-i18n="cancel">Cancel</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Minimal preview player modal -->
   <div id="modal-player" class="modal-backdrop hidden">
     <div class="player-card">

@@ -52,7 +52,11 @@ import {
   startScanPolling,
   toggleDirBrowser,
 } from "/js/scan.js";
-import { renderInspector } from "/js/inspector.js";
+import {
+  closeInheritedTagModal,
+  initInheritedTagModalEvents,
+  renderInspector,
+} from "/js/inspector.js";
 import { closePlayerModal, stepPlayerFile } from "/js/player.js";
 import { initPaneResizers, syncDesktopPaneWidths } from "/js/resizer.js";
 import {
@@ -137,6 +141,7 @@ function initEvents() {
         closeScanModal();
         closeSettingsModal();
         closeCheckModal();
+        closeInheritedTagModal();
       } else {
         renderInspector();
         scheduleSilentHealthCheck();
@@ -393,6 +398,7 @@ function initEvents() {
       closeScanModal();
       closeSettingsModal();
       closeCheckModal();
+      closeInheritedTagModal();
       return;
     }
     if (state.playingFileId != null) {
@@ -417,6 +423,7 @@ history.replaceState({ navKey: state.navKey }, "", window.location.pathname + wi
 initPaneResizers();
 initContentDelegation();
 initDurationFilterEvents();
+initInheritedTagModalEvents();
 initEvents();
 loadSettings()
   .then(() => refreshAll())

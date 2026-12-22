@@ -53,6 +53,115 @@ function renderInspectorPathHtml(
 }
 
 let activeSingleTagDropdown = null;
+let pendingInheritedAction = null;
+let inheritedActionBusy = false;
+
+export function closeInheritedTagModal() {
+  if (inheritedActionBusy) return;
+  pendingInheritedAction = null;
+  const modal = $("modal-inherited-tag");
+  if (modal) modal.classList.add("hidden");
+}
+
+async function commitInheritedTagAction(scope) {
+  if (inheritedActionBusy || !pendingInheritedAction) return;
+  const action = pendingInheritedAction;
+  const btnFolder = $("btn-inherited-scope-folder");
+  const btnItem = $("btn-inherited-scope-item");
+  const msgEl = $("inherited-tag-modal-msg");
+  inheritedActionBusy = true;
+  if (btnFolder) btnFolder.disabled = true;
+  if (btnItem) btnItem.disabled = true;
+  if (msgEl) msgEl.textContent = "";
+
+  try {
+    await api("/api/inherited-tag-action", {
+      method: "POST",
+      body: JSON.stringify({
+        target_type: action.targetType,
+        target_id: action.targetId,
+        source_folder_id: action.sourceFolderId,
+        tag_id: action.tagId,
+        scope,
+        new_value: action.mode === "switch" ? action.newVal : null,
+        source: "manual",
+      }),
+    });
+    inheritedActionBusy = false;
+    closeInheritedTagModal();
+    await refreshAll();
+  } catch (err) {
+    inheritedActionBusy = false;
+    if (btnFolder) btnFolder.disabled = false;
+    if (btnItem) btnItem.disabled = false;
+    if (msgEl) msgEl.textContent = err.message;
+    setStatus(err.message, "error");
+  }
+}
+
+function openInheritedTagModal(action) {
+  pendingInheritedAction = action;
+  inheritedActionBusy = false;
+
+  const folderLabel = action.sourceFolderName || `#${action.sourceFolderId}`;
+  const itemLabel = action.targetName || `#${action.targetId}`;
+  const isSwitch = action.mode === "switch";
+  const newFull = isSwitch ? `${action.dimension}:${action.newVal}` : "";
+
+  $("inherited-tag-modal-title").textContent = isSwitch
+    ? t("inheritedModalSwitchTitle")
+    : t("inheritedModalDeleteTitle");
+  $("inherited-tag-modal-desc").textContent = isSwitch
+    ? t("inheritedModalSwitchDesc", {
+        oldTag: action.oldFull,
+        newTag: newFull,
+        folder: folderLabel,
+      })
+    : t("inheritedModalDeleteDesc", {
+        tag: action.oldFull,
+        folder: folderLabel,
+      });
+
+  $("inherited-scope-folder-title").textContent = isSwitch
+    ? t("inheritedSwitchFolderTitle", { folder: folderLabel })
+    : t("inheritedDeleteFolderTitle", { folder: folderLabel });
+  $("inherited-scope-folder-desc").textContent = isSwitch
+    ? t("inheritedSwitchFolderDesc", { newTag: newFull })
+    : t("inheritedDeleteFolderDesc", { tag: action.oldFull });
+
+  $("inherited-scope-item-title").textContent = isSwitch
+    ? t("inheritedSwitchItemTitle", { item: itemLabel })
+    : t("inheritedDeleteItemTitle", { item: itemLabel });
+  $("inherited-scope-item-desc").textContent = isSwitch
+    ? t("inheritedSwitchItemDesc", { oldTag: action.oldFull, newTag: newFull })
+    : t("inheritedDeleteItemDesc", { tag: action.oldFull });
+
+  const btnFolder = $("btn-inherited-scope-folder");
+  const btnItem = $("btn-inherited-scope-item");
+  const msgEl = $("inherited-tag-modal-msg");
+  if (btnFolder) btnFolder.disabled = false;
+  if (btnItem) btnItem.disabled = false;
+  if (msgEl) msgEl.textContent = "";
+
+  $("modal-inherited-tag").classList.remove("hidden");
+  if (btnFolder) btnFolder.focus({ preventScroll: true });
+}
+
+export function initInheritedTagModalEvents() {
+  const modal = $("modal-inherited-tag");
+  if (!modal) return;
+  $("btn-close-inherited-tag").addEventListener("click", closeInheritedTagModal);
+  $("btn-cancel-inherited-tag").addEventListener("click", closeInheritedTagModal);
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) closeInheritedTagModal();
+  });
+  $("btn-inherited-scope-folder").addEventListener("click", () => {
+    commitInheritedTagAction("folder");
+  });
+  $("btn-inherited-scope-item").addEventListener("click", () => {
+    commitInheritedTagAction("item");
+  });
+}
 
 function findSingleTagRule(dimension) {
   if (!dimension || dimension === "@aspect") return null;
@@ -127,7 +236,20 @@ function positionSingleTagDropdown(menuEl, anchorEl) {
   menuEl.style.top = `${Math.round(top)}px`;
 }
 
-async function applySingleTagSwitch({ targetType, targetId, ownTags, dimension, nextVal, pillEl }) {
+async function applySingleTagSwitch({
+  targetType,
+  targetId,
+  targetName,
+  ownTags,
+  dimension,
+  currentVal,
+  nextVal,
+  pillEl,
+  inherited = false,
+  tagId = null,
+  sourceFolderId = null,
+  sourceFolderName = "",
+}) {
   let cleanVal = String(nextVal ?? "").trim();
   const prefixAscii = `${dimension}:`;
   const prefixFull = `${dimension}：`;
@@ -137,6 +259,24 @@ async function applySingleTagSwitch({ targetType, targetId, ownTags, dimension, 
     cleanVal = cleanVal.slice(prefixFull.length).trim();
   }
   if (!cleanVal) return;
+
+  if (inherited && sourceFolderId != null && tagId != null) {
+    closeSingleTagDropdown();
+    if (cleanVal === currentVal) return;
+    openInheritedTagModal({
+      mode: "switch",
+      targetType,
+      targetId,
+      targetName,
+      sourceFolderId,
+      sourceFolderName,
+      tagId,
+      oldFull: `${dimension}:${currentVal}`,
+      dimension,
+      newVal: cleanVal,
+    });
+    return;
+  }
 
   const ownInDim = (ownTags || []).filter((t) => !t.inherited && t.dimension === dimension);
   const toRemove = ownInDim.filter((t) => t.name !== cleanVal).map((t) => t.full);
@@ -168,7 +308,21 @@ async function applySingleTagSwitch({ targetType, targetId, ownTags, dimension, 
   }
 }
 
-function openSingleTagDropdown(triggerEl, { targetType, targetId, ownTags, dimension, currentVal }) {
+function openSingleTagDropdown(
+  triggerEl,
+  {
+    targetType,
+    targetId,
+    targetName,
+    ownTags,
+    dimension,
+    currentVal,
+    inherited = false,
+    tagId = null,
+    sourceFolderId = null,
+    sourceFolderName = "",
+  }
+) {
   const wasSameTrigger = activeSingleTagDropdown?.triggerEl === triggerEl;
   closeSingleTagDropdown();
   if (wasSameTrigger) return;
@@ -235,7 +389,20 @@ function openSingleTagDropdown(triggerEl, { targetType, targetId, ownTags, dimen
   triggerEl.setAttribute("aria-expanded", "true");
 
   const commit = (val) => {
-    applySingleTagSwitch({ targetType, targetId, ownTags, dimension, nextVal: val, pillEl });
+    applySingleTagSwitch({
+      targetType,
+      targetId,
+      targetName,
+      ownTags,
+      dimension,
+      currentVal,
+      nextVal: val,
+      pillEl,
+      inherited,
+      tagId,
+      sourceFolderId,
+      sourceFolderName,
+    });
   };
 
   menuEl.querySelectorAll("[data-switch-opt]").forEach((optBtn) => {
@@ -337,16 +504,51 @@ function openSingleTagDropdown(triggerEl, { targetType, targetId, ownTags, dimen
   }
 }
 
-function bindSingleTagSwitchers(insp, { targetType, targetId, ownTags }) {
+function bindSingleTagSwitchers(insp, { targetType, targetId, targetName, ownTags }) {
   insp.querySelectorAll("[data-switch-dim]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
+      const inherited = btn.dataset.switchInherited === "1";
+      const tagId = btn.dataset.switchTagId ? Number(btn.dataset.switchTagId) : null;
+      const sourceFolderId = btn.dataset.switchSrcFolder
+        ? Number(btn.dataset.switchSrcFolder)
+        : null;
+      const sourceFolderName = btn.dataset.switchSrcName || "";
       openSingleTagDropdown(btn, {
         targetType,
         targetId,
+        targetName,
         ownTags,
         dimension: btn.dataset.switchDim,
         currentVal: btn.dataset.switchVal,
+        inherited,
+        tagId,
+        sourceFolderId,
+        sourceFolderName,
+      });
+    });
+  });
+}
+
+function bindInheritedTagRemovers(insp, { targetType, targetId, targetName }) {
+  insp.querySelectorAll("[data-rm-inherited-tag]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeSingleTagDropdown();
+      const tagId = Number(btn.dataset.rmInheritedTag);
+      const sourceFolderId = Number(btn.dataset.rmInheritedSrcFolder);
+      if (!Number.isFinite(tagId) || !Number.isFinite(sourceFolderId)) return;
+      openInheritedTagModal({
+        mode: "delete",
+        targetType,
+        targetId,
+        targetName,
+        sourceFolderId,
+        sourceFolderName: btn.dataset.rmInheritedSrcName || "",
+        tagId,
+        oldFull: btn.dataset.rmInheritedFull || "",
+        dimension: btn.dataset.rmInheritedDim || "",
+        newVal: null,
       });
     });
   });
@@ -354,18 +556,82 @@ function bindSingleTagSwitchers(insp, { targetType, targetId, ownTags }) {
 
 function renderInspectorTagPill(tag, { rmAttr, highlightTagId = null }) {
   const toneCls = getDimToneClass(tag.dimension);
+  const isSingle = Boolean(findSingleTagRule(tag.dimension));
   if (tag.inherited) {
     const srcFolderId = tag.inherited_from_folder_id;
     const srcFolderName = tag.inherited_from_folder_name || "";
     if (srcFolderId != null) {
-      const title = srcFolderName
+      const locateTitle = srcFolderName
         ? t("inheritedFromLocateTitle", { folder: srcFolderName })
         : t("inheritedLocateTitle");
+      if (isSingle) {
+        const switchTitle = t("switchInheritedSingleTagTitle", {
+          dim: tag.dimension,
+          folder: srcFolderName || `#${srcFolderId}`,
+        });
+        return `
+          <span class="tag-removable ${toneCls} inherited is-single-switch">
+            <button
+              type="button"
+              class="tag-switch-trigger"
+              data-switch-dim="${escapeHtml(tag.dimension)}"
+              data-switch-val="${escapeHtml(tag.name)}"
+              data-switch-tag-id="${tag.id}"
+              data-switch-inherited="1"
+              data-switch-src-folder="${srcFolderId}"
+              data-switch-src-name="${escapeHtml(srcFolderName)}"
+              aria-haspopup="listbox"
+              aria-expanded="false"
+              title="${escapeHtml(switchTitle)}"
+            >
+              <span class="tag-switch-text">${escapeHtml(tag.full)}</span>
+              <svg class="tag-switch-caret" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="tag-inherited-locate-btn"
+              data-locate-folder="${srcFolderId}"
+              data-locate-tag="${tag.id}"
+              title="${escapeHtml(locateTitle)}"
+            >${escapeHtml(t("inheritedBadge"))} ↗</button>
+            <button
+              type="button"
+              class="tag-remove-btn"
+              data-rm-inherited-tag="${tag.id}"
+              data-rm-inherited-full="${escapeHtml(tag.full)}"
+              data-rm-inherited-dim="${escapeHtml(tag.dimension)}"
+              data-rm-inherited-src-folder="${srcFolderId}"
+              data-rm-inherited-src-name="${escapeHtml(srcFolderName)}"
+              title="${escapeHtml(t("removeInheritedTagTitle"))}"
+            >&times;</button>
+          </span>
+        `;
+      }
       return `
-        <button type="button" class="tag-removable ${toneCls} inherited tag-locate-btn" data-locate-folder="${srcFolderId}" data-locate-tag="${tag.id}" title="${escapeHtml(title)}">
-          <span>${escapeHtml(tag.full)}</span>
-          <span class="tag-inherited-meta">${escapeHtml(t("inheritedBadge"))} ↗</span>
-        </button>
+        <span class="tag-removable ${toneCls} inherited has-inherited-actions">
+          <button
+            type="button"
+            class="tag-inherited-main-locate"
+            data-locate-folder="${srcFolderId}"
+            data-locate-tag="${tag.id}"
+            title="${escapeHtml(locateTitle)}"
+          >
+            <span>${escapeHtml(tag.full)}</span>
+            <span class="tag-inherited-meta">${escapeHtml(t("inheritedBadge"))} ↗</span>
+          </button>
+          <button
+            type="button"
+            class="tag-remove-btn"
+            data-rm-inherited-tag="${tag.id}"
+            data-rm-inherited-full="${escapeHtml(tag.full)}"
+            data-rm-inherited-dim="${escapeHtml(tag.dimension)}"
+            data-rm-inherited-src-folder="${srcFolderId}"
+            data-rm-inherited-src-name="${escapeHtml(srcFolderName)}"
+            title="${escapeHtml(t("removeInheritedTagTitle"))}"
+          >&times;</button>
+        </span>
       `;
     }
     return `
@@ -376,7 +642,6 @@ function renderInspectorTagPill(tag, { rmAttr, highlightTagId = null }) {
     `;
   }
   const highlightCls = highlightTagId != null && highlightTagId === tag.id ? " just-located" : "";
-  const isSingle = Boolean(findSingleTagRule(tag.dimension));
   if (isSingle) {
     const switchTitle = t("switchSingleTagTitle", { dim: tag.dimension, source: tag.source });
     return `
@@ -409,7 +674,9 @@ function renderInspectorTagPill(tag, { rmAttr, highlightTagId = null }) {
 
 function bindInspectorLocateLinks(insp) {
   insp.querySelectorAll("[data-locate-folder]").forEach((el) => {
-    el.addEventListener("click", () => {
+    el.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeSingleTagDropdown();
       const targetFid = Number(el.dataset.locateFolder);
       if (!Number.isFinite(targetFid)) return;
       const tagId = el.dataset.locateTag ? Number(el.dataset.locateTag) : null;
@@ -487,13 +754,27 @@ export function renderInspector() {
       $("btn-insp-folder").addEventListener("click", () => api(`/api/files/${f.id}/reveal`, { method: "POST" }));
     }
     bindInspectorLocateLinks(insp);
-    bindSingleTagSwitchers(insp, { targetType: "file", targetId: f.id, ownTags: f.tags });
+    bindSingleTagSwitchers(insp, {
+      targetType: "file",
+      targetId: f.id,
+      targetName: f.filename,
+      ownTags: f.tags,
+    });
+    bindInheritedTagRemovers(insp, {
+      targetType: "file",
+      targetId: f.id,
+      targetName: f.filename,
+    });
 
     insp.querySelectorAll("[data-rm-file-tag]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         closeSingleTagDropdown();
-        await api(`/api/files/${f.id}/tags/${btn.dataset.rmFileTag}`, { method: "DELETE" });
-        await refreshAll();
+        try {
+          await api(`/api/files/${f.id}/tags/${btn.dataset.rmFileTag}`, { method: "DELETE" });
+          await refreshAll();
+        } catch (err) {
+          setStatus(err.message, "error");
+        }
       });
     });
 
@@ -501,12 +782,16 @@ export function renderInspector() {
       const raw = $("input-file-tag").value.trim();
       if (!raw) return;
       const tags = splitTagInput(raw);
-      await api(`/api/files/${f.id}/tags`, {
-        method: "POST",
-        body: JSON.stringify({ tags, source: "manual" }),
-      });
-      $("input-file-tag").value = "";
-      await refreshAll();
+      try {
+        await api(`/api/files/${f.id}/tags`, {
+          method: "POST",
+          body: JSON.stringify({ tags, source: "manual" }),
+        });
+        $("input-file-tag").value = "";
+        await refreshAll();
+      } catch (err) {
+        setStatus(err.message, "error");
+      }
     };
     $("btn-add-file-tag").addEventListener("click", submitFileTag);
     $("input-file-tag").addEventListener("keydown", (e) => {
@@ -615,7 +900,13 @@ export function renderInspector() {
     bindSingleTagSwitchers(insp, {
       targetType: "folder",
       targetId: folder.id,
+      targetName: folder.name,
       ownTags: folder.tags,
+    });
+    bindInheritedTagRemovers(insp, {
+      targetType: "folder",
+      targetId: folder.id,
+      targetName: folder.name,
     });
     $("chk-folder-series").addEventListener("change", async (e) => {
       await api(`/api/folders/${folder.id}/series`, {
@@ -645,20 +936,28 @@ export function renderInspector() {
     insp.querySelectorAll("[data-rm-folder-tag]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         closeSingleTagDropdown();
-        await api(`/api/folders/${folder.id}/tags/${btn.dataset.rmFolderTag}`, { method: "DELETE" });
-        await refreshAll();
+        try {
+          await api(`/api/folders/${folder.id}/tags/${btn.dataset.rmFolderTag}`, { method: "DELETE" });
+          await refreshAll();
+        } catch (err) {
+          setStatus(err.message, "error");
+        }
       });
     });
     const submitFolderTag = async () => {
       const raw = $("input-folder-tag").value.trim();
       if (!raw) return;
       const tags = splitTagInput(raw);
-      await api(`/api/folders/${folder.id}/tags`, {
-        method: "POST",
-        body: JSON.stringify({ tags, source: "manual" }),
-      });
-      $("input-folder-tag").value = "";
-      await refreshAll();
+      try {
+        await api(`/api/folders/${folder.id}/tags`, {
+          method: "POST",
+          body: JSON.stringify({ tags, source: "manual" }),
+        });
+        $("input-folder-tag").value = "";
+        await refreshAll();
+      } catch (err) {
+        setStatus(err.message, "error");
+      }
     };
     $("btn-add-folder-tag").addEventListener("click", submitFolderTag);
     $("input-folder-tag").addEventListener("keydown", (e) => {

@@ -780,3 +780,343 @@ fn duration_filter_uses_total_duration_for_series_and_file_duration_for_standalo
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn inherited_tag_delete_minimal_cover_and_folder_scope() {
+    let uniq = format!(
+        "mtag_test_inh_del_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let base = std::env::temp_dir().join(&uniq);
+    let lib_dir = base.join("library");
+    let thumbs_dir = base.join("thumbs");
+    let db_path = base.join("mtag.sqlite");
+    std::fs::create_dir_all(&lib_dir).unwrap();
+    std::fs::create_dir_all(&thumbs_dir).unwrap();
+
+    let mut db = Database::open(&db_path).unwrap();
+    let root_id = db
+        .add_or_get_root(&lib_dir.to_string_lossy(), Some("library"))
+        .unwrap()
+        .id;
+    let root_fid = db.ensure_folder(root_id, None, "", "library").unwrap();
+    let folder_a = db.ensure_folder(root_id, Some(root_fid), "folder_a", "folder_a").unwrap();
+    let folder_b = db.ensure_folder(root_id, Some(folder_a), "folder_a/folder_b", "folder_b").unwrap();
+    let folder_c = db.ensure_folder(root_id, Some(folder_a), "folder_a/folder_c", "folder_c").unwrap();
+    let folder_c_deep = db
+        .ensure_folder(root_id, Some(folder_c), "folder_a/folder_c/deep", "deep")
+        .unwrap();
+    let folder_d = db
+        .ensure_folder(root_id, Some(folder_b), "folder_a/folder_b/folder_d", "folder_d")
+        .unwrap();
+
+    let add_file = |db: &Database, folder_id: i64, rel: &str, name: &str| {
+        db.upsert_file(&UpsertFileInput {
+            root_id,
+            folder_id,
+            rel_path: rel.to_string(),
+            filename: name.to_string(),
+            ext: "mp4".to_string(),
+            media_type: "video".to_string(),
+            size: 1024,
+            mtime: 1000,
+            md5: None,
+            quick_hash: None,
+            width: Some(1920),
+            height: Some(1080),
+            duration_sec: Some(60.0),
+            video_codec: None,
+            audio_codec: None,
+            episode_num: None,
+        })
+        .unwrap()
+    };
+
+    let f_direct = add_file(&db, folder_a, "folder_a/direct.mp4", "direct.mp4");
+    let f_target = add_file(&db, folder_b, "folder_a/folder_b/target.mp4", "target.mp4");
+    let f_sibling = add_file(&db, folder_b, "folder_a/folder_b/sibling.mp4", "sibling.mp4");
+    let f_deep = add_file(&db, folder_c_deep, "folder_a/folder_c/deep/deep.mp4", "deep.mp4");
+    let f_d = add_file(&db, folder_d, "folder_a/folder_b/folder_d/d.mp4", "d.mp4");
+
+    let tag_ids = db
+        .add_folder_tags(folder_a, &["topic:alpha".to_string(), "mood:calm".to_string()], "manual")
+        .unwrap();
+    let topic_tag_id = tag_ids[0];
+    let mood_tag_id = tag_ids[1];
+
+    // 1. Delete topic:alpha with scope="item" on f_target -> minimal cover push-down
+    db.apply_inherited_tag_action(&InheritedTagActionRequest {
+        target_type: "file".to_string(),
+        target_id: f_target,
+        source_folder_id: folder_a,
+        tag_id: topic_tag_id,
+        scope: "item".to_string(),
+        new_value: None,
+        source: "manual".to_string(),
+    })
+    .unwrap();
+
+    // Target file must NOT have topic:alpha anymore, but still inherits mood:calm
+    let target_entry = db.get_file_by_id(f_target, &thumbs_dir).unwrap().unwrap();
+    assert!(!target_entry.tags.iter().any(|t| t.full == "topic:alpha"));
+    assert!(target_entry.tags.iter().any(|t| t.full == "mood:calm" && t.inherited));
+
+    // Direct sibling files & sibling folders keep topic:alpha via minimal cover
+    let direct_entry = db.get_file_by_id(f_direct, &thumbs_dir).unwrap().unwrap();
+    assert!(direct_entry.tags.iter().any(|t| t.full == "topic:alpha" && !t.inherited));
+
+    let sibling_entry = db.get_file_by_id(f_sibling, &thumbs_dir).unwrap().unwrap();
+    assert!(sibling_entry.tags.iter().any(|t| t.full == "topic:alpha" && !t.inherited));
+
+    // deep.mp4 inherits from folder_c (NOT directly tagged on deep_folder or deep.mp4!)
+    let deep_entry = db.get_file_by_id(f_deep, &thumbs_dir).unwrap().unwrap();
+    let deep_topic = deep_entry.tags.iter().find(|t| t.full == "topic:alpha").unwrap();
+    assert!(deep_topic.inherited);
+    assert_eq!(deep_topic.inherited_from_folder_id, Some(folder_c));
+
+    // d.mp4 inherits from folder_d (NOT directly tagged on d.mp4!)
+    let d_entry = db.get_file_by_id(f_d, &thumbs_dir).unwrap().unwrap();
+    let d_topic = d_entry.tags.iter().find(|t| t.full == "topic:alpha").unwrap();
+    assert!(d_topic.inherited);
+    assert_eq!(d_topic.inherited_from_folder_id, Some(folder_d));
+
+    // folder_a and folder_b no longer own topic:alpha; folder_c and folder_d own it directly
+    let folders = db.list_folder_tree(Some(root_id)).unwrap();
+    let by_id = |id: i64| folders.iter().find(|f| f.id == id).unwrap();
+    assert!(!by_id(folder_a).tags.iter().any(|t| t.full == "topic:alpha"));
+    assert!(!by_id(folder_b).tags.iter().any(|t| t.full == "topic:alpha"));
+    assert!(by_id(folder_c).tags.iter().any(|t| t.full == "topic:alpha" && !t.inherited));
+    assert!(by_id(folder_c_deep).tags.iter().any(|t| t.full == "topic:alpha" && t.inherited));
+    assert!(by_id(folder_d).tags.iter().any(|t| t.full == "topic:alpha" && !t.inherited));
+
+    // 2. Delete mood:calm with scope="folder" -> removes from folder_a and all descendants
+    db.apply_inherited_tag_action(&InheritedTagActionRequest {
+        target_type: "file".to_string(),
+        target_id: f_target,
+        source_folder_id: folder_a,
+        tag_id: mood_tag_id,
+        scope: "folder".to_string(),
+        new_value: None,
+        source: "manual".to_string(),
+    })
+    .unwrap();
+
+    for fid in [f_direct, f_target, f_sibling, f_deep, f_d] {
+        let entry = db.get_file_by_id(fid, &thumbs_dir).unwrap().unwrap();
+        assert!(!entry.tags.iter().any(|t| t.full == "mood:calm"));
+    }
+
+    let check = db.check_library(Some(root_id), false).unwrap();
+    assert_eq!(check.error_count, 0);
+    assert_eq!(check.warning_count, 0);
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn inherited_single_select_switch_and_conflict_prevention() {
+    let uniq = format!(
+        "mtag_test_single_inh_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let base = std::env::temp_dir().join(&uniq);
+    let lib_dir = base.join("library");
+    let thumbs_dir = base.join("thumbs");
+    let db_path = base.join("mtag.sqlite");
+    std::fs::create_dir_all(&lib_dir).unwrap();
+    std::fs::create_dir_all(&thumbs_dir).unwrap();
+
+    let mut db = Database::open(&db_path).unwrap();
+    let root_id = db
+        .add_or_get_root(&lib_dir.to_string_lossy(), Some("library"))
+        .unwrap()
+        .id;
+    db.upsert_root_rule(
+        root_id,
+        "quality",
+        true,
+        true,
+        &["low".to_string(), "normal".to_string(), "high".to_string()],
+    )
+    .unwrap();
+
+    let root_fid = db.ensure_folder(root_id, None, "", "library").unwrap();
+    let folder_a = db.ensure_folder(root_id, Some(root_fid), "folder_a", "folder_a").unwrap();
+    let folder_b = db.ensure_folder(root_id, Some(folder_a), "folder_a/folder_b", "folder_b").unwrap();
+    let folder_c = db.ensure_folder(root_id, Some(folder_a), "folder_a/folder_c", "folder_c").unwrap();
+    let folder_x = db.ensure_folder(root_id, Some(root_fid), "folder_x", "folder_x").unwrap();
+    let folder_x_sub = db
+        .ensure_folder(root_id, Some(folder_x), "folder_x/sub", "sub")
+        .unwrap();
+
+    let add_file = |db: &Database, folder_id: i64, rel: &str, name: &str| {
+        db.upsert_file(&UpsertFileInput {
+            root_id,
+            folder_id,
+            rel_path: rel.to_string(),
+            filename: name.to_string(),
+            ext: "mp4".to_string(),
+            media_type: "video".to_string(),
+            size: 1024,
+            mtime: 1000,
+            md5: None,
+            quick_hash: None,
+            width: Some(1920),
+            height: Some(1080),
+            duration_sec: Some(60.0),
+            video_codec: None,
+            audio_codec: None,
+            episode_num: None,
+        })
+        .unwrap()
+    };
+
+    let f_a = add_file(&db, folder_a, "folder_a/a.mp4", "a.mp4");
+    let f_b1 = add_file(&db, folder_b, "folder_a/folder_b/b1.mp4", "b1.mp4");
+    let f_b2 = add_file(&db, folder_b, "folder_a/folder_b/b2.mp4", "b2.mp4");
+    let f_c1 = add_file(&db, folder_c, "folder_a/folder_c/c1.mp4", "c1.mp4");
+    let f_x = add_file(&db, folder_x_sub, "folder_x/sub/x.mp4", "x.mp4");
+
+    // Adding two values of a single-select dimension at once must fail
+    assert!(
+        db.add_folder_tags(
+            folder_a,
+            &["quality:normal".to_string(), "quality:high".to_string()],
+            "manual"
+        )
+        .is_err()
+    );
+
+    let normal_tag_id = db
+        .add_folder_tags(folder_a, &["quality:normal".to_string()], "manual")
+        .unwrap()[0];
+
+    // Conflict prevention: child file / subfolder / same folder cannot add another or duplicate single-select value
+    assert!(db.add_file_tags(f_b1, &["quality:high".to_string()], "manual").is_err());
+    assert!(db.add_file_tags(f_b1, &["quality:normal".to_string()], "manual").is_err());
+    assert!(db.add_folder_tags(folder_b, &["quality:high".to_string()], "manual").is_err());
+    assert!(db.add_folder_tags(folder_a, &["quality:high".to_string()], "manual").is_err());
+    assert!(
+        db.apply_batch(&BatchOp {
+            folder_tags: vec![],
+            file_tags: vec![BatchFileTagOp {
+                file_id: f_b1,
+                add: vec!["quality:high".to_string()],
+                remove: vec![],
+                source: "manual".to_string(),
+            }],
+        })
+        .is_err()
+    );
+
+    // Conflict prevention: parent folder cannot receive single-select tag when descendant file/folder has one
+    db.add_file_tags(f_x, &["quality:low".to_string()], "manual").unwrap();
+    assert!(db.add_folder_tags(folder_x_sub, &["quality:normal".to_string()], "manual").is_err());
+    assert!(db.add_folder_tags(folder_x, &["quality:normal".to_string()], "manual").is_err());
+
+    // 1. Switch inherited single-select tag on folder_b with scope="folder" -> updates folder_a
+    db.apply_inherited_tag_action(&InheritedTagActionRequest {
+        target_type: "folder".to_string(),
+        target_id: folder_b,
+        source_folder_id: folder_a,
+        tag_id: normal_tag_id,
+        scope: "folder".to_string(),
+        new_value: Some("high".to_string()),
+        source: "manual".to_string(),
+    })
+    .unwrap();
+
+    for fid in [f_a, f_b1, f_b2, f_c1] {
+        let entry = db.get_file_by_id(fid, &thumbs_dir).unwrap().unwrap();
+        let q = entry.tags.iter().find(|t| t.dimension == "quality").unwrap();
+        assert_eq!(q.name, "high");
+        assert!(q.inherited);
+        assert_eq!(q.inherited_from_folder_id, Some(folder_a));
+    }
+    let high_tag_id = db
+        .get_file_by_id(f_b1, &thumbs_dir)
+        .unwrap()
+        .unwrap()
+        .tags
+        .iter()
+        .find(|t| t.full == "quality:high")
+        .unwrap()
+        .id;
+
+    // 2. Switch inherited single-select tag on subfolder folder_b with scope="item" -> minimal cover split
+    db.apply_inherited_tag_action(&InheritedTagActionRequest {
+        target_type: "folder".to_string(),
+        target_id: folder_b,
+        source_folder_id: folder_a,
+        tag_id: high_tag_id,
+        scope: "item".to_string(),
+        new_value: Some("low".to_string()),
+        source: "manual".to_string(),
+    })
+    .unwrap();
+
+    // folder_b owns quality:low; b1 & b2 inherit quality:low from folder_b
+    for fid in [f_b1, f_b2] {
+        let entry = db.get_file_by_id(fid, &thumbs_dir).unwrap().unwrap();
+        let q = entry.tags.iter().find(|t| t.dimension == "quality").unwrap();
+        assert_eq!(q.name, "low");
+        assert!(q.inherited);
+        assert_eq!(q.inherited_from_folder_id, Some(folder_b));
+    }
+    // folder_c owns quality:high; c1 inherits quality:high from folder_c
+    let c1_entry = db.get_file_by_id(f_c1, &thumbs_dir).unwrap().unwrap();
+    let c1_q = c1_entry.tags.iter().find(|t| t.dimension == "quality").unwrap();
+    assert_eq!(c1_q.name, "high");
+    assert!(c1_q.inherited);
+    assert_eq!(c1_q.inherited_from_folder_id, Some(folder_c));
+    // f_a directly owns quality:high
+    let a_entry = db.get_file_by_id(f_a, &thumbs_dir).unwrap().unwrap();
+    let a_q = a_entry.tags.iter().find(|t| t.dimension == "quality").unwrap();
+    assert_eq!(a_q.name, "high");
+    assert!(!a_q.inherited);
+
+    // 3. Switch inherited single-select tag on f_b1 with scope="item" -> splits folder_b
+    let low_tag_id = db
+        .get_file_by_id(f_b1, &thumbs_dir)
+        .unwrap()
+        .unwrap()
+        .tags
+        .iter()
+        .find(|t| t.full == "quality:low")
+        .unwrap()
+        .id;
+    db.apply_inherited_tag_action(&InheritedTagActionRequest {
+        target_type: "file".to_string(),
+        target_id: f_b1,
+        source_folder_id: folder_b,
+        tag_id: low_tag_id,
+        scope: "item".to_string(),
+        new_value: Some("normal".to_string()),
+        source: "manual".to_string(),
+    })
+    .unwrap();
+
+    let b1_entry = db.get_file_by_id(f_b1, &thumbs_dir).unwrap().unwrap();
+    assert!(b1_entry.tags.iter().any(|t| t.full == "quality:normal" && !t.inherited));
+    assert_eq!(
+        b1_entry.tags.iter().filter(|t| t.dimension == "quality").count(),
+        1
+    );
+    let b2_entry = db.get_file_by_id(f_b2, &thumbs_dir).unwrap().unwrap();
+    assert!(b2_entry.tags.iter().any(|t| t.full == "quality:low" && !t.inherited));
+
+    // Entire library passes check with 0 errors and 0 warnings!
+    let check = db.check_library(Some(root_id), false).unwrap();
+    assert_eq!(check.error_count, 0);
+    assert_eq!(check.warning_count, 0);
+
+    let _ = std::fs::remove_dir_all(&base);
+}

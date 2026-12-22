@@ -425,11 +425,11 @@ async fn main() -> Result<()> {
             source,
         } => {
             let db = Database::open(&paths.db_path)?;
-            if !add.is_empty() {
-                db.add_file_tags(file_id, &add, &source)?;
-            }
             for rem in &remove {
                 db.remove_file_tag(file_id, rem)?;
+            }
+            if !add.is_empty() {
+                db.add_file_tags(file_id, &add, &source)?;
             }
             if !remove.is_empty() {
                 let _ = db.delete_unused_tags();
@@ -473,11 +473,11 @@ async fn main() -> Result<()> {
             if let Some(is_series) = series {
                 db.set_folder_series(folder_id, is_series)?;
             }
-            if !add.is_empty() {
-                db.add_folder_tags(folder_id, &add, &source)?;
-            }
             for rem in &remove {
                 db.remove_folder_tag(folder_id, rem)?;
+            }
+            if !add.is_empty() {
+                db.add_folder_tags(folder_id, &add, &source)?;
             }
             if !remove.is_empty() {
                 let _ = db.delete_unused_tags();

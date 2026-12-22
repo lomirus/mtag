@@ -176,6 +176,62 @@
   min-height: 16px;
 }
 
+/* Inherited tag scope choice modal */
+.inherited-tag-modal-card {
+  width: 460px;
+}
+
+.inherited-choice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.inherited-choice-btn {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 11px 13px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.12s, background 0.12s, box-shadow 0.12s;
+}
+
+.inherited-choice-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--bg-subtle);
+}
+
+.inherited-choice-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.inherited-choice-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.inherited-choice-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.inherited-choice-desc {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
 .modal-footer {
   display: flex;
   justify-content: flex-end;
