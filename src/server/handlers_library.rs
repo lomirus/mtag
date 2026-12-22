@@ -543,6 +543,47 @@ pub(super) async fn api_apply_batch(
     }
 }
 
+#[derive(Deserialize)]
+pub(super) struct RenameRootTagRequest {
+    name: String,
+}
+
+pub(super) async fn api_rename_root_tag(
+    State(state): State<AppState>,
+    AxumPath((root_id, tag_id)): AxumPath<(i64, i64)>,
+    Json(req): Json<RenameRootTagRequest>,
+) -> Response {
+    let db_arc = state.db.clone();
+    let new_name = req.name;
+    let result = tokio::task::spawn_blocking(move || {
+        let mut db = db_arc.lock().unwrap();
+        db.rename_root_tag(root_id, tag_id, &new_name)
+    })
+    .await;
+    match result {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => err_response(StatusCode::BAD_REQUEST, e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub(super) async fn api_delete_root_tag(
+    State(state): State<AppState>,
+    AxumPath((root_id, tag_id)): AxumPath<(i64, i64)>,
+) -> Response {
+    let db_arc = state.db.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let mut db = db_arc.lock().unwrap();
+        db.delete_root_tag(root_id, tag_id)
+    })
+    .await;
+    match result {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => err_response(StatusCode::BAD_REQUEST, e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
 pub(super) async fn api_delete_root(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<i64>,

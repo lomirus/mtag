@@ -1341,3 +1341,190 @@ fn sort_by_name_groups_series_by_series_name_then_filename() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn rename_and_delete_root_tag_are_root_scoped_and_handle_merge_and_rules() {
+    let uniq = format!(
+        "mtag_test_root_tag_ops_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let base = std::env::temp_dir().join(&uniq);
+    std::fs::create_dir_all(&base).unwrap();
+    let db_path = base.join("mtag.sqlite");
+    let thumbs_dir = base.join("thumbs");
+    std::fs::create_dir_all(&thumbs_dir).unwrap();
+
+    let mut db = Database::open(&db_path).unwrap();
+    let root_a = db.add_or_get_root("/virtual/lib_a", Some("LibA")).unwrap().id;
+    let root_b = db.add_or_get_root("/virtual/lib_b", Some("LibB")).unwrap().id;
+
+    let root_a_dir = db.ensure_folder(root_a, None, "", "LibA").unwrap();
+    let folder_a = db.ensure_folder(root_a, Some(root_a_dir), "album_a", "album_a").unwrap();
+    let root_b_dir = db.ensure_folder(root_b, None, "", "LibB").unwrap();
+    let folder_b = db.ensure_folder(root_b, Some(root_b_dir), "album_b", "album_b").unwrap();
+
+    let insert_clip = |db: &Database, root_id: i64, folder_id: i64, rel: &str, name: &str| {
+        db.upsert_file(&UpsertFileInput {
+            root_id,
+            folder_id,
+            rel_path: rel.to_string(),
+            filename: name.to_string(),
+            ext: "mp4".to_string(),
+            media_type: "video".to_string(),
+            size: 1024,
+            mtime: 100,
+            md5: None,
+            quick_hash: None,
+            width: Some(1920),
+            height: Some(1080),
+            duration_sec: Some(60.0),
+            video_codec: Some("h264".to_string()),
+            audio_codec: Some("aac".to_string()),
+            episode_num: None,
+        })
+        .unwrap()
+    };
+
+    let fa1 = insert_clip(&db, root_a, folder_a, "album_a/clip_1.mp4", "clip_1.mp4");
+    let fa2 = insert_clip(&db, root_a, root_a_dir, "clip_2.mp4", "clip_2.mp4");
+    let fa3 = insert_clip(&db, root_a, root_a_dir, "clip_3.mp4", "clip_3.mp4");
+    let fb1 = insert_clip(&db, root_b, folder_b, "album_b/clip_1.mp4", "clip_1.mp4");
+
+    // Configure validation rule on root_a and root_b
+    db.upsert_root_rule(
+        root_a,
+        "quality",
+        true,
+        true,
+        &["standard".to_string(), "high".to_string()],
+    )
+    .unwrap();
+    db.upsert_root_rule(
+        root_b,
+        "quality",
+        true,
+        true,
+        &["standard".to_string(), "high".to_string()],
+    )
+    .unwrap();
+
+    // Attach shared tags across both roots
+    db.add_folder_tags(
+        folder_a,
+        &["genre:draft".to_string(), "quality:standard".to_string()],
+        "manual",
+    )
+    .unwrap();
+    db.add_file_tags(fa2, &["genre:draft".to_string(), "topic:alpha".to_string()], "manual")
+        .unwrap();
+    db.add_file_tags(fa3, &["topic:alpha".to_string()], "manual").unwrap();
+    db.add_file_tags(fa3, &["topic:beta".to_string()], "ai").unwrap();
+
+    db.add_folder_tags(
+        folder_b,
+        &["genre:draft".to_string(), "quality:standard".to_string()],
+        "manual",
+    )
+    .unwrap();
+    db.add_file_tags(fb1, &["topic:alpha".to_string()], "manual").unwrap();
+
+    // 1. Rename genre:draft -> genre:final in root_a only
+    let tags_a = db.list_tags_with_counts(Some(root_a)).unwrap();
+    let draft_id = tags_a.iter().find(|t| t.full == "genre:draft").unwrap().id;
+    let res = db.rename_root_tag(root_a, draft_id, "genre:final").unwrap();
+    assert_eq!(res.old_full, "genre:draft");
+    assert_eq!(res.new_full.as_deref(), Some("genre:final"));
+    assert_eq!(res.files_updated, 1);
+    assert_eq!(res.folders_updated, 1);
+    assert!(!res.merged);
+
+    let tags_a_after = db.list_tags_with_counts(Some(root_a)).unwrap();
+    assert!(!tags_a_after.iter().any(|t| t.full == "genre:draft"));
+    let final_tag = tags_a_after.iter().find(|t| t.full == "genre:final").unwrap();
+    assert_eq!(final_tag.file_count, 2); // fa1 (inherited) + fa2 (direct)
+
+    // root_b must remain completely untouched
+    let tags_b_after = db.list_tags_with_counts(Some(root_b)).unwrap();
+    assert!(tags_b_after.iter().any(|t| t.full == "genre:draft"));
+    assert!(!tags_b_after.iter().any(|t| t.full == "genre:final"));
+
+    // 2. Rename quality:standard -> quality:normal in root_a updates root_a rule allowed_values only
+    let std_id = tags_a_after.iter().find(|t| t.full == "quality:standard").unwrap().id;
+    let res_q = db.rename_root_tag(root_a, std_id, "normal").unwrap();
+    assert!(res_q.rule_updated);
+    let rules_a = db.list_root_rules(Some(root_a)).unwrap();
+    assert_eq!(rules_a[0].allowed_values, vec!["normal", "high"]);
+    let rules_b = db.list_root_rules(Some(root_b)).unwrap();
+    assert_eq!(rules_b[0].allowed_values, vec!["standard", "high"]);
+
+    // 3. Rename topic:alpha -> topic:beta in root_a merges cleanly and preserves manual provenance
+    let alpha_id = tags_a_after.iter().find(|t| t.full == "topic:alpha").unwrap().id;
+    let res_merge = db.rename_root_tag(root_a, alpha_id, "beta").unwrap();
+    assert!(res_merge.merged);
+    assert_eq!(res_merge.files_updated, 2);
+    let fa3_entry = db.get_file_by_id(fa3, &thumbs_dir).unwrap().unwrap();
+    let beta_badge = fa3_entry.tags.iter().find(|b| b.full == "topic:beta").unwrap();
+    assert_eq!(beta_badge.source, "manual");
+    assert!(!db
+        .list_tags_with_counts(Some(root_a))
+        .unwrap()
+        .iter()
+        .any(|t| t.full == "topic:alpha"));
+    assert!(db
+        .list_tags_with_counts(Some(root_b))
+        .unwrap()
+        .iter()
+        .any(|t| t.full == "topic:alpha"));
+
+    // 4. Delete genre:final in root_a removes both direct file_tags and folder_tags
+    let final_id = db
+        .list_tags_with_counts(Some(root_a))
+        .unwrap()
+        .iter()
+        .find(|t| t.full == "genre:final")
+        .unwrap()
+        .id;
+    let res_del = db.delete_root_tag(root_a, final_id).unwrap();
+    assert_eq!(res_del.files_updated, 1);
+    assert_eq!(res_del.folders_updated, 1);
+    assert!(!db
+        .list_tags_with_counts(Some(root_a))
+        .unwrap()
+        .iter()
+        .any(|t| t.full == "genre:final"));
+    let fa1_entry = db.get_file_by_id(fa1, &thumbs_dir).unwrap().unwrap();
+    assert!(!fa1_entry.tags.iter().any(|b| b.dimension == "genre"));
+
+    // 5. Delete topic:alpha in root_b leaves root_b without it and prunes orphan global tag row
+    let alpha_b_id = db
+        .list_tags_with_counts(Some(root_b))
+        .unwrap()
+        .iter()
+        .find(|t| t.full == "topic:alpha")
+        .unwrap()
+        .id;
+    db.delete_root_tag(root_b, alpha_b_id).unwrap();
+    assert!(!db
+        .list_tags_with_counts(None)
+        .unwrap()
+        .iter()
+        .any(|t| t.full == "topic:alpha"));
+
+    // 6. Guardrails reject invalid / built-in tag operations
+    assert!(db.rename_root_tag(root_a, -1, "wide").is_err());
+    assert!(db.delete_root_tag(root_a, -1).is_err());
+    let beta_id = db
+        .list_tags_with_counts(Some(root_a))
+        .unwrap()
+        .iter()
+        .find(|t| t.full == "topic:beta")
+        .unwrap()
+        .id;
+    assert!(db.rename_root_tag(root_a, beta_id, "   ").is_err());
+
+    let _ = std::fs::remove_dir_all(&base);
+}

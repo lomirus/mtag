@@ -257,6 +257,9 @@ export async function switchRoot(newRootId, { pushHistory = true } = {}) {
   state.selectedFolderId = null;
   state.expandedFolders.clear();
   state.facetTags = null;
+  state.settingsSelectedDim = null;
+  state.settingsDimTagFilter = "";
+  state.settingsEditingTagId = null;
 
   syncUrl({ replace: !pushHistory });
   await refreshAll();

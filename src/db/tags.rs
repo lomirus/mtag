@@ -1,4 +1,6 @@
-use super::types::{InheritedTagActionRequest, InheritedTagActionResult};
+use super::types::{
+    InheritedTagActionRequest, InheritedTagActionResult, RootTagMutationResult,
+};
 use super::{Database, now_ts};
 use anyhow::{Result, anyhow};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -745,6 +747,263 @@ impl Database {
         Ok(InheritedTagActionResult {
             folders_updated: updated_folders.len(),
             files_updated: updated_files.len(),
+        })
+    }
+
+    /// Rename a tag across all files and folders belonging to `root_id`.
+    /// Other mounted roots sharing the same global tag row are untouched.
+    /// If the target tag already exists in `root_id`, assignments are merged cleanly.
+    pub fn rename_root_tag(
+        &mut self,
+        root_id: i64,
+        tag_id: i64,
+        new_name: &str,
+    ) -> Result<RootTagMutationResult> {
+        if self.get_root(root_id)?.is_none() {
+            return Err(anyhow!("Root ID {} not found", root_id));
+        }
+        if tag_id <= 0 {
+            return Err(anyhow!("Built-in derived tags cannot be renamed"));
+        }
+
+        let tag_info: Option<(String, String)> = self
+            .conn
+            .query_row(
+                "SELECT dimension, name FROM tags WHERE id = ?1",
+                params![tag_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((dim, old_name)) = tag_info else {
+            return Err(anyhow!("Tag ID {} not found", tag_id));
+        };
+        if dim == AUTO_ASPECT_DIM {
+            return Err(anyhow!("Built-in derived tags cannot be renamed"));
+        }
+
+        let mut val = new_name.trim();
+        let prefix_ascii = format!("{}:", dim);
+        let prefix_full = format!("{}：", dim);
+        if let Some(stripped) = val.strip_prefix(&prefix_ascii) {
+            val = stripped.trim();
+        } else if let Some(stripped) = val.strip_prefix(&prefix_full) {
+            val = stripped.trim();
+        }
+        if val.is_empty() {
+            return Err(anyhow!("New tag name cannot be empty"));
+        }
+
+        let old_full = format_tag_full(&dim, &old_name);
+        let new_full = format_tag_full(&dim, val);
+        if val == old_name {
+            return Ok(RootTagMutationResult {
+                root_id,
+                dimension: dim,
+                old_name,
+                new_name: Some(val.to_string()),
+                old_full,
+                new_full: Some(new_full),
+                new_tag_id: Some(tag_id),
+                files_updated: 0,
+                folders_updated: 0,
+                merged: false,
+                rule_updated: false,
+            });
+        }
+
+        let tx = self.conn.transaction()?;
+        let existing_target_id: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM tags WHERE dimension = ?1 AND name = ?2",
+                params![dim, val],
+                |r| r.get(0),
+            )
+            .optional()?;
+
+        let merged = if let Some(tid) = existing_target_id {
+            let in_files: bool = tx
+                .query_row(
+                    "SELECT 1 FROM file_tags ft
+                     JOIN files f ON f.id = ft.file_id
+                     WHERE f.root_id = ?1 AND ft.tag_id = ?2
+                     LIMIT 1",
+                    params![root_id, tid],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            let in_folders: bool = if in_files {
+                true
+            } else {
+                tx.query_row(
+                    "SELECT 1 FROM folder_tags ft
+                     JOIN folders d ON d.id = ft.folder_id
+                     WHERE d.root_id = ?1 AND ft.tag_id = ?2
+                     LIMIT 1",
+                    params![root_id, tid],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some()
+            };
+            in_files || in_folders
+        } else {
+            false
+        };
+
+        let new_tag_id = match existing_target_id {
+            Some(tid) => tid,
+            None => ensure_tag_conn(&tx, &dim, val)?,
+        };
+
+        tx.execute(
+            "INSERT INTO file_tags (file_id, tag_id, source, created_at)
+             SELECT ft.file_id, ?1, ft.source, ft.created_at
+             FROM file_tags ft
+             JOIN files f ON f.id = ft.file_id
+             WHERE f.root_id = ?2 AND ft.tag_id = ?3
+             ON CONFLICT(file_id, tag_id) DO UPDATE SET
+               source = CASE WHEN file_tags.source = 'manual' THEN 'manual' ELSE excluded.source END",
+            params![new_tag_id, root_id, tag_id],
+        )?;
+        let files_updated = tx.execute(
+            "DELETE FROM file_tags
+             WHERE tag_id = ?1
+               AND file_id IN (SELECT id FROM files WHERE root_id = ?2)",
+            params![tag_id, root_id],
+        )?;
+
+        tx.execute(
+            "INSERT INTO folder_tags (folder_id, tag_id, source, created_at)
+             SELECT ft.folder_id, ?1, ft.source, ft.created_at
+             FROM folder_tags ft
+             JOIN folders d ON d.id = ft.folder_id
+             WHERE d.root_id = ?2 AND ft.tag_id = ?3
+             ON CONFLICT(folder_id, tag_id) DO UPDATE SET
+               source = CASE WHEN folder_tags.source = 'manual' THEN 'manual' ELSE excluded.source END",
+            params![new_tag_id, root_id, tag_id],
+        )?;
+        let folders_updated = tx.execute(
+            "DELETE FROM folder_tags
+             WHERE tag_id = ?1
+               AND folder_id IN (SELECT id FROM folders WHERE root_id = ?2)",
+            params![tag_id, root_id],
+        )?;
+
+        let mut rule_updated = false;
+        let existing_allowed: Option<String> = tx
+            .query_row(
+                "SELECT allowed_values FROM root_tag_rules WHERE root_id = ?1 AND dimension = ?2",
+                params![root_id, dim],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(allowed_json) = existing_allowed {
+            let allowed: Vec<String> = serde_json::from_str(&allowed_json).unwrap_or_default();
+            if allowed.iter().any(|v| v == &old_name) {
+                let mut next_allowed: Vec<String> = Vec::with_capacity(allowed.len());
+                for v in allowed {
+                    let mapped = if v == old_name { val.to_string() } else { v };
+                    if !next_allowed.iter().any(|x| x == &mapped) {
+                        next_allowed.push(mapped);
+                    }
+                }
+                let next_json = serde_json::to_string(&next_allowed)?;
+                tx.execute(
+                    "UPDATE root_tag_rules SET allowed_values = ?1 WHERE root_id = ?2 AND dimension = ?3",
+                    params![next_json, root_id, dim],
+                )?;
+                rule_updated = true;
+            }
+        }
+
+        tx.execute(
+            "DELETE FROM tags
+             WHERE id NOT IN (SELECT DISTINCT tag_id FROM file_tags)
+               AND id NOT IN (SELECT DISTINCT tag_id FROM folder_tags)",
+            [],
+        )?;
+        tx.commit()?;
+
+        Ok(RootTagMutationResult {
+            root_id,
+            dimension: dim,
+            old_name,
+            new_name: Some(val.to_string()),
+            old_full,
+            new_full: Some(new_full),
+            new_tag_id: Some(new_tag_id),
+            files_updated,
+            folders_updated,
+            merged,
+            rule_updated,
+        })
+    }
+
+    /// Delete a tag from all files and folders belonging to `root_id`.
+    /// Other mounted roots sharing the same global tag row are untouched.
+    pub fn delete_root_tag(
+        &mut self,
+        root_id: i64,
+        tag_id: i64,
+    ) -> Result<RootTagMutationResult> {
+        if self.get_root(root_id)?.is_none() {
+            return Err(anyhow!("Root ID {} not found", root_id));
+        }
+        if tag_id <= 0 {
+            return Err(anyhow!("Built-in derived tags cannot be deleted"));
+        }
+
+        let tag_info: Option<(String, String)> = self
+            .conn
+            .query_row(
+                "SELECT dimension, name FROM tags WHERE id = ?1",
+                params![tag_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((dim, old_name)) = tag_info else {
+            return Err(anyhow!("Tag ID {} not found", tag_id));
+        };
+        if dim == AUTO_ASPECT_DIM {
+            return Err(anyhow!("Built-in derived tags cannot be deleted"));
+        }
+
+        let old_full = format_tag_full(&dim, &old_name);
+        let tx = self.conn.transaction()?;
+        let files_updated = tx.execute(
+            "DELETE FROM file_tags
+             WHERE tag_id = ?1
+               AND file_id IN (SELECT id FROM files WHERE root_id = ?2)",
+            params![tag_id, root_id],
+        )?;
+        let folders_updated = tx.execute(
+            "DELETE FROM folder_tags
+             WHERE tag_id = ?1
+               AND folder_id IN (SELECT id FROM folders WHERE root_id = ?2)",
+            params![tag_id, root_id],
+        )?;
+
+        tx.execute(
+            "DELETE FROM tags
+             WHERE id NOT IN (SELECT DISTINCT tag_id FROM file_tags)
+               AND id NOT IN (SELECT DISTINCT tag_id FROM folder_tags)",
+            [],
+        )?;
+        tx.commit()?;
+
+        Ok(RootTagMutationResult {
+            root_id,
+            dimension: dim,
+            old_name,
+            new_name: None,
+            old_full,
+            new_full: None,
+            new_tag_id: None,
+            files_updated,
+            folders_updated,
+            merged: false,
+            rule_updated: false,
         })
     }
 

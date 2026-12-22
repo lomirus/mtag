@@ -40,6 +40,10 @@ export const state = {
   highlightFolderTagId: null,
   playingFileId: null,
   editingRootId: null,
+  settingsSelectedDim: null,
+  settingsExpandedDims: new Set(),
+  settingsDimTagFilter: "",
+  settingsEditingTagId: null,
 
   dirBrowserOpen: false,
   dirBrowserCurrent: "",

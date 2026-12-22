@@ -24,10 +24,10 @@ use handlers_browse::{
     api_reveal_file, api_reveal_folder, api_set_children_series, api_set_folder_series,
 };
 use handlers_library::{
-    api_apply_batch, api_check_library, api_delete_root, api_delete_root_rule, api_fix_library,
-    api_get_network, api_get_settings, api_list_root_rules, api_list_roots, api_list_system_dirs,
-    api_scan_cancel, api_scan_root, api_scan_status, api_stats, api_update_root,
-    api_update_settings, api_upsert_root_rule,
+    api_apply_batch, api_check_library, api_delete_root, api_delete_root_rule,
+    api_delete_root_tag, api_fix_library, api_get_network, api_get_settings, api_list_root_rules,
+    api_list_roots, api_list_system_dirs, api_rename_root_tag, api_scan_cancel, api_scan_root,
+    api_scan_status, api_stats, api_update_root, api_update_settings, api_upsert_root_rule,
 };
 use media_stream::{api_stream, api_thumb};
 use network::{
@@ -127,6 +127,10 @@ pub async fn run_server(
         .route(
             "/api/roots/{id}/rules/{dimension}",
             delete(api_delete_root_rule),
+        )
+        .route(
+            "/api/roots/{id}/tags/{tag_id}",
+            delete(api_delete_root_tag).patch(api_rename_root_tag),
         )
         .route("/api/check", get(api_check_library))
         .route("/api/check/fix", post(api_fix_library))

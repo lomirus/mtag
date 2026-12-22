@@ -292,6 +292,24 @@ pub struct InheritedTagActionResult {
     pub files_updated: usize,
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct RootTagMutationResult {
+    pub root_id: i64,
+    pub dimension: String,
+    pub old_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_name: Option<String>,
+    pub old_full: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_full: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_tag_id: Option<i64>,
+    pub files_updated: usize,
+    pub folders_updated: usize,
+    pub merged: bool,
+    pub rule_updated: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct UpsertFileInput {
     pub root_id: i64,
