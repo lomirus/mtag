@@ -65,6 +65,33 @@ fn map_file_raw(r: &rusqlite::Row<'_>) -> rusqlite::Result<FileRaw> {
     })
 }
 
+fn series_sort_meta<'a>(
+    folder_id: i64,
+    ctx: &'a QueryContext,
+) -> Option<(i64, &'a str, &'a str)> {
+    let sfid = ctx.nearest_series.get(&folder_id).copied().flatten()?;
+    let sf = ctx.folders_map.get(&sfid)?;
+    Some((sf.id, sf.name.as_str(), sf.rel_path.as_str()))
+}
+
+fn compare_name_primary_group(
+    sa: Option<(i64, &str, &str)>,
+    a: &FileRaw,
+    sb: Option<(i64, &str, &str)>,
+    b: &FileRaw,
+) -> std::cmp::Ordering {
+    let pa = sa.map(|s| s.1).unwrap_or(a.filename.as_str());
+    let pb = sb.map(|s| s.1).unwrap_or(b.filename.as_str());
+    natural_cmp(pa, pb)
+        .then_with(|| sa.is_none().cmp(&sb.is_none()))
+        .then_with(|| match (sa, sb) {
+            (Some(sa), Some(sb)) if sa.0 != sb.0 => {
+                natural_cmp(sa.2, sb.2).then_with(|| sa.0.cmp(&sb.0))
+            }
+            _ => std::cmp::Ordering::Equal,
+        })
+}
+
 fn sort_raw_files(
     mut raw_standalone: Vec<FileRaw>,
     sort_key: &str,
@@ -96,37 +123,56 @@ fn sort_raw_files(
                 .then_with(|| natural_cmp(&a.filename, &b.filename));
             if desc { ord.reverse() } else { ord }
         }),
-        "name" => raw_standalone.sort_by(|a, b| {
-            let ord = natural_cmp(&a.filename, &b.filename);
-            if desc { ord.reverse() } else { ord }
-        }),
-        _ => {
-            // Precompute episode_num once per file instead of inside comparator
-            let mut keyed: Vec<(Option<f64>, FileRaw)> = raw_standalone
+        "name" => {
+            let mut keyed: Vec<(Option<(i64, &str, &str)>, FileRaw)> = raw_standalone
                 .into_iter()
-                .map(|f| {
-                    let folder_name = ctx
-                        .folders_map
-                        .get(&f.folder_id)
-                        .map(|d| d.name.as_str());
-                    let ep = extract_episode_num_in_folder(&f.filename, folder_name)
-                        .or(f.episode_num);
-                    (ep, f)
-                })
+                .map(|f| (series_sort_meta(f.folder_id, ctx), f))
                 .collect();
-            keyed.sort_by(|(ea, a), (eb, b)| {
-                let ord = match (ea, eb) {
-                    (Some(va), Some(vb)) => va
-                        .partial_cmp(vb)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| natural_cmp(&a.filename, &b.filename)),
-                    (Some(_), None) => std::cmp::Ordering::Less,
-                    (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (None, None) => natural_cmp(&a.filename, &b.filename),
-                };
+            keyed.sort_by(|(sa, a), (sb, b)| {
+                let ord = compare_name_primary_group(*sa, a, *sb, b)
+                    .then_with(|| natural_cmp(&a.filename, &b.filename))
+                    .then_with(|| natural_cmp(&a.rel_path, &b.rel_path))
+                    .then_with(|| a.id.cmp(&b.id));
                 if desc { ord.reverse() } else { ord }
             });
             raw_standalone = keyed.into_iter().map(|(_, f)| f).collect();
+        }
+        _ => {
+            // Precompute series metadata and episode_num once per file instead of inside comparator
+            let mut keyed: Vec<(Option<(i64, &str, &str)>, Option<f64>, FileRaw)> = raw_standalone
+                .into_iter()
+                .map(|f| {
+                    let series = series_sort_meta(f.folder_id, ctx);
+                    let ep = if series.is_some() {
+                        let folder_name = ctx
+                            .folders_map
+                            .get(&f.folder_id)
+                            .map(|d| d.name.as_str());
+                        extract_episode_num_in_folder(&f.filename, folder_name)
+                            .or(f.episode_num)
+                            .filter(|v| v.is_finite())
+                    } else {
+                        None
+                    };
+                    (series, ep, f)
+                })
+                .collect();
+            keyed.sort_by(|(sa, ea, a), (sb, eb, b)| {
+                let ord = compare_name_primary_group(*sa, a, *sb, b)
+                    .then_with(|| match (ea, eb) {
+                        (Some(va), Some(vb)) => va
+                            .partial_cmp(vb)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                            .then_with(|| natural_cmp(&a.filename, &b.filename)),
+                        (Some(_), None) => std::cmp::Ordering::Less,
+                        (None, Some(_)) => std::cmp::Ordering::Greater,
+                        (None, None) => natural_cmp(&a.filename, &b.filename),
+                    })
+                    .then_with(|| natural_cmp(&a.rel_path, &b.rel_path))
+                    .then_with(|| a.id.cmp(&b.id));
+                if desc { ord.reverse() } else { ord }
+            });
+            raw_standalone = keyed.into_iter().map(|(_, _, f)| f).collect();
         }
     }
     raw_standalone
@@ -729,7 +775,9 @@ impl Database {
                         .total_duration_sec
                         .partial_cmp(&b.total_duration_sec)
                         .unwrap_or(std::cmp::Ordering::Equal),
-                    _ => natural_cmp(&a.name, &b.name),
+                    _ => natural_cmp(&a.name, &b.name)
+                        .then_with(|| natural_cmp(&a.rel_path, &b.rel_path))
+                        .then_with(|| a.folder_id.cmp(&b.folder_id)),
                 };
                 if desc { ord.reverse() } else { ord }
             });

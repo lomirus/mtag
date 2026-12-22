@@ -9,7 +9,7 @@ export const state = {
   maxDurationSec: null,
   durationBounds: null, // { min, max } in integer seconds for current list
   collapseSeries: true,
-  sortBy: "episode",
+  sortBy: "name",
   sortDir: "asc",
   view: "list", // list | grid
   hideFilteredTags: false,

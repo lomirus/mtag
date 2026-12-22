@@ -129,7 +129,7 @@ function initEvents() {
       triggerSearch(val);
     },
     onSortChange: (col, dir) => {
-      state.sortBy = col || "episode";
+      state.sortBy = col || "name";
       state.sortDir = dir === "desc" ? "desc" : "asc";
       syncUrl({ replace: true });
       syncMobileUiState();

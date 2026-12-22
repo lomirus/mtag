@@ -13,8 +13,8 @@ export function buildUrlFromState() {
   for (const ex of state.tagsExclude) params.append("exclude", ex);
   if (state.minDurationSec != null) params.set("min_dur", String(state.minDurationSec));
   if (state.maxDurationSec != null) params.set("max_dur", String(state.maxDurationSec));
-  if (state.sortBy && state.sortBy !== "episode") params.set("sort", state.sortBy);
-  if (state.sortDir && !(state.sortBy === "episode" && state.sortDir === "asc")) {
+  if (state.sortBy && state.sortBy !== "name") params.set("sort", state.sortBy);
+  if (state.sortDir && !(state.sortBy === "name" && state.sortDir === "asc")) {
     params.set("dir", state.sortDir);
   }
   const qs = params.toString();
@@ -112,7 +112,7 @@ export function applyStateFromUrl() {
   };
   state.minDurationSec = parseDur(params.get("min_dur"));
   state.maxDurationSec = parseDur(params.get("max_dur"));
-  state.sortBy = params.get("sort") || "episode";
+  state.sortBy = params.get("sort") || "name";
   state.sortDir = params.get("dir") === "desc" ? "desc" : "asc";
   state.selectedFileId = null;
   state.selectedFile = null;

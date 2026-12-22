@@ -1120,3 +1120,224 @@ fn inherited_single_select_switch_and_conflict_prevention() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn sort_by_name_groups_series_by_series_name_then_filename() {
+    let uniq = format!(
+        "mtag_test_name_sort_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let base = std::env::temp_dir().join(&uniq);
+    let lib_dir = base.join("library");
+    let thumbs_dir = base.join("thumbs");
+    let db_path = base.join("mtag.sqlite");
+    std::fs::create_dir_all(&lib_dir).unwrap();
+    std::fs::create_dir_all(&thumbs_dir).unwrap();
+
+    let db = Database::open(&db_path).unwrap();
+    let root_id = db
+        .add_or_get_root(&lib_dir.to_string_lossy(), Some("library"))
+        .unwrap()
+        .id;
+    let root_folder = db.ensure_folder(root_id, None, "", "library").unwrap();
+
+    // Two top-level series, a non-series subfolder, and two distinct series sharing the same name
+    let series_alpha = db
+        .ensure_folder(root_id, Some(root_folder), "alpha_series", "alpha_series")
+        .unwrap();
+    let series_gamma = db
+        .ensure_folder(root_id, Some(root_folder), "gamma_series", "gamma_series")
+        .unwrap();
+    let gamma_s1 = db
+        .ensure_folder(
+            root_id,
+            Some(series_gamma),
+            "gamma_series/season_1",
+            "season_1",
+        )
+        .unwrap();
+    let plain_sub = db
+        .ensure_folder(root_id, Some(root_folder), "misc_folder", "misc_folder")
+        .unwrap();
+    let dup_parent_a = db
+        .ensure_folder(root_id, Some(root_folder), "group_1", "group_1")
+        .unwrap();
+    let dup_parent_b = db
+        .ensure_folder(root_id, Some(root_folder), "group_2", "group_2")
+        .unwrap();
+    let dup_series_1 = db
+        .ensure_folder(root_id, Some(dup_parent_a), "group_1/delta_series", "delta_series")
+        .unwrap();
+    let dup_series_2 = db
+        .ensure_folder(root_id, Some(dup_parent_b), "group_2/delta_series", "delta_series")
+        .unwrap();
+
+    db.set_folder_series(series_alpha, true).unwrap();
+    db.set_folder_series(series_gamma, true).unwrap();
+    db.set_folder_series(gamma_s1, false).unwrap();
+    db.set_folder_series(plain_sub, false).unwrap();
+    db.set_folder_series(dup_series_1, true).unwrap();
+    db.set_folder_series(dup_series_2, true).unwrap();
+
+    let add_file = |folder_id: i64, rel: &str, name: &str| {
+        db.upsert_file(&UpsertFileInput {
+            root_id,
+            folder_id,
+            rel_path: rel.to_string(),
+            filename: name.to_string(),
+            ext: "mp4".to_string(),
+            media_type: "video".to_string(),
+            size: 1024,
+            mtime: 1000,
+            md5: None,
+            quick_hash: None,
+            width: Some(1920),
+            height: Some(1080),
+            duration_sec: Some(60.0),
+            video_codec: None,
+            audio_codec: None,
+            episode_num: None,
+        })
+        .unwrap()
+    };
+
+    // Standalone files
+    add_file(root_folder, "beta_movie.mp4", "beta_movie.mp4");
+    add_file(plain_sub, "misc_folder/zeta_clip.mp4", "zeta_clip.mp4");
+
+    // alpha_series: includes natural numbers and mixed filenames (a_2 vs b_1 to verify filename order)
+    add_file(series_alpha, "alpha_series/10.mp4", "10.mp4");
+    add_file(series_alpha, "alpha_series/2.mp4", "2.mp4");
+    add_file(series_alpha, "alpha_series/1.mp4", "1.mp4");
+    add_file(series_alpha, "alpha_series/b_1.mp4", "b_1.mp4");
+    add_file(series_alpha, "alpha_series/a_2.mp4", "a_2.mp4");
+
+    // gamma_series (including nested non-series subfolder season_1)
+    add_file(gamma_s1, "gamma_series/season_1/ep10.mp4", "ep10.mp4");
+    add_file(gamma_s1, "gamma_series/season_1/ep2.mp4", "ep2.mp4");
+    add_file(series_gamma, "gamma_series/ep1.mp4", "ep1.mp4");
+
+    // Two separate series both named "delta_series"
+    add_file(dup_series_1, "group_1/delta_series/2.mp4", "2.mp4");
+    add_file(dup_series_1, "group_1/delta_series/1.mp4", "1.mp4");
+    add_file(dup_series_2, "group_2/delta_series/1.mp4", "1.mp4");
+
+    // 1. Uncollapsed sort by name (ASC):
+    //    alpha_series -> beta_movie.mp4 -> group_1/delta_series -> group_2/delta_series -> gamma_series -> zeta_clip.mp4
+    let res_asc = db
+        .browse(
+            &FileFilter {
+                root_id: Some(root_id),
+                recursive: true,
+                collapse_series: false,
+                sort_by: Some("name".to_string()),
+                sort_dir: Some("asc".to_string()),
+                ..Default::default()
+            },
+            &thumbs_dir,
+        )
+        .unwrap();
+    let rels_asc: Vec<&str> = res_asc.files.iter().map(|f| f.rel_path.as_str()).collect();
+    assert_eq!(
+        rels_asc,
+        vec![
+            "alpha_series/1.mp4",
+            "alpha_series/2.mp4",
+            "alpha_series/10.mp4",
+            "alpha_series/a_2.mp4",
+            "alpha_series/b_1.mp4",
+            "beta_movie.mp4",
+            "group_1/delta_series/1.mp4",
+            "group_1/delta_series/2.mp4",
+            "group_2/delta_series/1.mp4",
+            "gamma_series/ep1.mp4",
+            "gamma_series/season_1/ep2.mp4",
+            "gamma_series/season_1/ep10.mp4",
+            "misc_folder/zeta_clip.mp4",
+        ]
+    );
+
+    // 2. Uncollapsed sort by name (DESC) is the exact reverse
+    let res_desc = db
+        .browse(
+            &FileFilter {
+                root_id: Some(root_id),
+                recursive: true,
+                collapse_series: false,
+                sort_by: Some("name".to_string()),
+                sort_dir: Some("desc".to_string()),
+                ..Default::default()
+            },
+            &thumbs_dir,
+        )
+        .unwrap();
+    let rels_desc: Vec<&str> = res_desc.files.iter().map(|f| f.rel_path.as_str()).collect();
+    let mut expected_desc = rels_asc.clone();
+    expected_desc.reverse();
+    assert_eq!(rels_desc, expected_desc);
+
+    // 3. Inside a single series folder, sort by name sorts by filename (ASC & DESC)
+    let res_inside_asc = db
+        .browse(
+            &FileFilter {
+                root_id: Some(root_id),
+                folder_id: Some(series_alpha),
+                recursive: true,
+                collapse_series: true,
+                sort_by: Some("name".to_string()),
+                sort_dir: Some("asc".to_string()),
+                ..Default::default()
+            },
+            &thumbs_dir,
+        )
+        .unwrap();
+    let names_inside_asc: Vec<&str> = res_inside_asc
+        .files
+        .iter()
+        .map(|f| f.filename.as_str())
+        .collect();
+    assert_eq!(
+        names_inside_asc,
+        vec!["1.mp4", "2.mp4", "10.mp4", "a_2.mp4", "b_1.mp4"]
+    );
+
+    // 4. Episode sort also groups by series name first, then sorts by episode number within each series
+    let res_ep = db
+        .browse(
+            &FileFilter {
+                root_id: Some(root_id),
+                recursive: true,
+                collapse_series: false,
+                sort_by: Some("episode".to_string()),
+                sort_dir: Some("asc".to_string()),
+                ..Default::default()
+            },
+            &thumbs_dir,
+        )
+        .unwrap();
+    let rels_ep: Vec<&str> = res_ep.files.iter().map(|f| f.rel_path.as_str()).collect();
+    assert_eq!(
+        rels_ep,
+        vec![
+            "alpha_series/1.mp4",
+            "alpha_series/b_1.mp4",
+            "alpha_series/2.mp4",
+            "alpha_series/a_2.mp4",
+            "alpha_series/10.mp4",
+            "beta_movie.mp4",
+            "group_1/delta_series/1.mp4",
+            "group_1/delta_series/2.mp4",
+            "group_2/delta_series/1.mp4",
+            "gamma_series/ep1.mp4",
+            "gamma_series/season_1/ep2.mp4",
+            "gamma_series/season_1/ep10.mp4",
+            "misc_folder/zeta_clip.mp4",
+        ]
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}

@@ -290,12 +290,12 @@ function renderListView(area, data, gen, targetScrollTop) {
   }
 
   const sortArrow = (col) => {
-    const active = state.sortBy === col || (col === "episode" && state.sortBy === "name");
+    const active = state.sortBy === col || (col === "name" && state.sortBy === "episode");
     if (!active) return "";
     return `<span class="sort-arrow">${state.sortDir === "asc" ? "↑" : "↓"}</span>`;
   };
   const sortCls = (col) => {
-    const active = state.sortBy === col || (col === "episode" && state.sortBy === "name");
+    const active = state.sortBy === col || (col === "name" && state.sortBy === "episode");
     return `sortable${active ? " sorted" : ""}`;
   };
 
@@ -313,7 +313,7 @@ function renderListView(area, data, gen, targetScrollTop) {
     <table class="explorer-table">
       <thead>
         <tr>
-          <th class="${sortCls("episode")}" data-sort-col="episode" style="width:36%">${escapeHtml(t("colName"))}${sortArrow("episode")}</th>
+          <th class="${sortCls("name")}" data-sort-col="name" style="width:36%">${escapeHtml(t("colName"))}${sortArrow("name")}</th>
           <th class="${sortCls("resolution")}" data-sort-col="resolution" style="width:10%">${escapeHtml(t("colSpec"))}${sortArrow("resolution")}</th>
           <th class="${sortCls("duration")}" data-sort-col="duration" style="width:8%">${escapeHtml(t("colDuration"))}${sortArrow("duration")}</th>
           <th class="${sortCls("size")}" data-sort-col="size" style="width:8%">${escapeHtml(t("colSize"))}${sortArrow("size")}</th>
@@ -543,12 +543,13 @@ export function initContentDelegation() {
     const th = e.target.closest("th[data-sort-col]");
     if (th) {
       const col = th.dataset.sortCol;
-      const isSame = state.sortBy === col || (col === "episode" && state.sortBy === "name");
+      const isSame = state.sortBy === col || (col === "name" && state.sortBy === "episode");
       if (isSame) {
+        state.sortBy = col;
         state.sortDir = state.sortDir === "asc" ? "desc" : "asc";
       } else {
         state.sortBy = col;
-        state.sortDir = col === "episode" ? "asc" : "desc";
+        state.sortDir = col === "name" ? "asc" : "desc";
       }
       syncUrl({ replace: true });
       refreshContent();

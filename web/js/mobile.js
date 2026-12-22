@@ -140,7 +140,7 @@ export function syncMobileUiState() {
   // Mobile sort controls sync
   const sortSelect = $("mobile-sort-select");
   if (sortSelect) {
-    const normalizedSort = state.sortBy === "name" ? "episode" : state.sortBy || "episode";
+    const normalizedSort = state.sortBy === "episode" ? "name" : state.sortBy || "name";
     if (sortSelect.value !== normalizedSort) {
       sortSelect.value = normalizedSort;
     }
@@ -307,7 +307,7 @@ export function initMobileSupport({
 
   $("mobile-sort-select")?.addEventListener("change", (e) => {
     const col = e.target.value;
-    const defaultDir = col === "episode" ? "asc" : "desc";
+    const defaultDir = col === "name" ? "asc" : "desc";
     onSortChange(col, defaultDir);
   });
 
