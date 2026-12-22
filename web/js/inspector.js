@@ -7,6 +7,7 @@ import {
   formatSize,
   getDimToneClass,
   isLocalBrowserHost,
+  setStatus,
   splitTagInput,
 } from "./utils.js";
 import { enterFolder, locateFolder, refreshAll } from "./actions.js";
@@ -51,6 +52,306 @@ function renderInspectorPathHtml(
   return parts.join(`<span class="insp-path-sep">/</span>`);
 }
 
+let activeSingleTagDropdown = null;
+
+function findSingleTagRule(dimension) {
+  if (!dimension || dimension === "@aspect") return null;
+  return (
+    (state.rootRules || []).find((r) => r.dimension === dimension && Boolean(r.single)) || null
+  );
+}
+
+function getSingleTagOptions(rule, currentVal) {
+  if (Array.isArray(rule.allowed_values) && rule.allowed_values.length > 0) {
+    return {
+      options: [...rule.allowed_values],
+      allowCustom: false,
+    };
+  }
+  const seen = new Set();
+  const options = [];
+  for (const tag of state.tags || []) {
+    if (tag.dimension === rule.dimension && tag.name && !seen.has(tag.name)) {
+      seen.add(tag.name);
+      options.push(tag.name);
+    }
+  }
+  if (currentVal && !seen.has(currentVal)) {
+    options.unshift(currentVal);
+  }
+  return {
+    options,
+    allowCustom: true,
+  };
+}
+
+export function closeSingleTagDropdown({ restoreFocus = false } = {}) {
+  if (!activeSingleTagDropdown) return false;
+  const { menuEl, triggerEl, pillEl, cleanup } = activeSingleTagDropdown;
+  activeSingleTagDropdown = null;
+  cleanup();
+  menuEl.remove();
+  if (pillEl) pillEl.classList.remove("dropdown-open");
+  if (triggerEl) {
+    triggerEl.setAttribute("aria-expanded", "false");
+    if (restoreFocus && triggerEl.isConnected) {
+      triggerEl.focus();
+    }
+  }
+  return true;
+}
+
+function positionSingleTagDropdown(menuEl, anchorEl) {
+  const anchorRect = anchorEl.getBoundingClientRect();
+  const minW = Math.min(240, Math.max(148, Math.ceil(anchorRect.width)));
+  menuEl.style.minWidth = `${minW}px`;
+
+  const menuRect = menuEl.getBoundingClientRect();
+  const margin = 8;
+  const gap = 4;
+
+  let left = anchorRect.left;
+  if (left + menuRect.width > window.innerWidth - margin) {
+    left = window.innerWidth - menuRect.width - margin;
+  }
+  left = Math.max(margin, left);
+
+  let top = anchorRect.bottom + gap;
+  const spaceBelow = window.innerHeight - anchorRect.bottom - margin;
+  const spaceAbove = anchorRect.top - margin;
+  if (menuRect.height > spaceBelow && spaceAbove > spaceBelow) {
+    top = Math.max(margin, anchorRect.top - menuRect.height - gap);
+  }
+
+  menuEl.style.left = `${Math.round(left)}px`;
+  menuEl.style.top = `${Math.round(top)}px`;
+}
+
+async function applySingleTagSwitch({ targetType, targetId, ownTags, dimension, nextVal, pillEl }) {
+  let cleanVal = String(nextVal ?? "").trim();
+  const prefixAscii = `${dimension}:`;
+  const prefixFull = `${dimension}：`;
+  if (cleanVal.startsWith(prefixAscii)) {
+    cleanVal = cleanVal.slice(prefixAscii.length).trim();
+  } else if (cleanVal.startsWith(prefixFull)) {
+    cleanVal = cleanVal.slice(prefixFull.length).trim();
+  }
+  if (!cleanVal) return;
+
+  const ownInDim = (ownTags || []).filter((t) => !t.inherited && t.dimension === dimension);
+  const toRemove = ownInDim.filter((t) => t.name !== cleanVal).map((t) => t.full);
+  const alreadyHasTarget = ownInDim.some((t) => t.name === cleanVal);
+
+  closeSingleTagDropdown();
+  if (alreadyHasTarget && toRemove.length === 0) return;
+
+  const op = {
+    add: alreadyHasTarget ? [] : [`${dimension}:${cleanVal}`],
+    remove: toRemove,
+    source: "manual",
+  };
+  const payload =
+    targetType === "folder"
+      ? { folder_tags: [{ folder_id: targetId, ...op }] }
+      : { file_tags: [{ file_id: targetId, ...op }] };
+
+  if (pillEl) pillEl.classList.add("is-updating");
+  try {
+    await api("/api/batch", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    await refreshAll();
+  } catch (err) {
+    if (pillEl && pillEl.isConnected) pillEl.classList.remove("is-updating");
+    setStatus(err.message, "error");
+  }
+}
+
+function openSingleTagDropdown(triggerEl, { targetType, targetId, ownTags, dimension, currentVal }) {
+  const wasSameTrigger = activeSingleTagDropdown?.triggerEl === triggerEl;
+  closeSingleTagDropdown();
+  if (wasSameTrigger) return;
+
+  const rule = findSingleTagRule(dimension);
+  if (!rule) return;
+
+  const { options, allowCustom } = getSingleTagOptions(rule, currentVal);
+  const toneCls = getDimToneClass(dimension);
+  const pillEl = triggerEl.closest(".tag-removable");
+
+  const menuEl = document.createElement("div");
+  menuEl.className = "tag-switch-dropdown";
+  menuEl.setAttribute("role", "listbox");
+  menuEl.setAttribute("aria-label", dimension);
+
+  const optionsHtml = options.length
+    ? options
+        .map((val) => {
+          const isCurrent = val === currentVal;
+          return `
+            <button
+              type="button"
+              class="tag-switch-option${isCurrent ? " active" : ""}"
+              role="option"
+              aria-selected="${isCurrent ? "true" : "false"}"
+              data-switch-opt="${escapeHtml(val)}"
+            >
+              <span class="tag-switch-opt-label truncate">${escapeHtml(val)}</span>
+              <span class="tag-switch-opt-check" aria-hidden="true">${isCurrent ? "✓" : ""}</span>
+            </button>
+          `;
+        })
+        .join("")
+    : `<div class="tag-switch-empty">${escapeHtml(t("switchSingleTagEmpty"))}</div>`;
+
+  const customHtml = allowCustom
+    ? `
+      <div class="tag-switch-divider"></div>
+      <div class="tag-switch-custom-row">
+        <input
+          type="text"
+          class="tag-switch-custom-input"
+          placeholder="${escapeHtml(t("switchSingleTagCustomPlaceholder"))}"
+          autocomplete="off"
+        />
+      </div>
+    `
+    : "";
+
+  menuEl.innerHTML = `
+    <div class="tag-switch-header">
+      <span class="dim-color-dot ${toneCls}"></span>
+      <span class="tag-switch-dim truncate">${escapeHtml(dimension)}</span>
+    </div>
+    <div class="tag-switch-options">${optionsHtml}</div>
+    ${customHtml}
+  `;
+
+  document.body.appendChild(menuEl);
+  positionSingleTagDropdown(menuEl, pillEl || triggerEl);
+
+  if (pillEl) pillEl.classList.add("dropdown-open");
+  triggerEl.setAttribute("aria-expanded", "true");
+
+  const commit = (val) => {
+    applySingleTagSwitch({ targetType, targetId, ownTags, dimension, nextVal: val, pillEl });
+  };
+
+  menuEl.querySelectorAll("[data-switch-opt]").forEach((optBtn) => {
+    optBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      commit(optBtn.dataset.switchOpt);
+    });
+  });
+
+  const customInput = menuEl.querySelector(".tag-switch-custom-input");
+  if (customInput) {
+    customInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        commit(customInput.value);
+      } else if (e.key === "ArrowUp") {
+        const optBtns = Array.from(menuEl.querySelectorAll("[data-switch-opt]"));
+        if (optBtns.length) {
+          e.preventDefault();
+          optBtns[optBtns.length - 1].focus();
+        }
+      }
+    });
+  }
+
+  menuEl.addEventListener("keydown", (e) => {
+    const optBtns = Array.from(menuEl.querySelectorAll("[data-switch-opt]"));
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeSingleTagDropdown({ restoreFocus: true });
+      return;
+    }
+    if (!optBtns.length) return;
+    if (document.activeElement === customInput) return;
+
+    const idx = optBtns.indexOf(document.activeElement);
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (idx === optBtns.length - 1 && customInput) {
+        customInput.focus();
+      } else {
+        optBtns[(idx + 1 + optBtns.length) % optBtns.length].focus();
+      }
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      optBtns[(idx - 1 + optBtns.length) % optBtns.length].focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      optBtns[0].focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      optBtns[optBtns.length - 1].focus();
+    }
+  });
+
+  const onDocPointerDown = (e) => {
+    if (menuEl.contains(e.target) || (pillEl && pillEl.contains(e.target))) return;
+    closeSingleTagDropdown();
+  };
+  const onDocKeyDown = (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeSingleTagDropdown({ restoreFocus: true });
+    }
+  };
+  const onViewportChange = () => closeSingleTagDropdown();
+  const inspEl = $("inspector");
+
+  document.addEventListener("pointerdown", onDocPointerDown, true);
+  document.addEventListener("keydown", onDocKeyDown, true);
+  window.addEventListener("resize", onViewportChange);
+  if (inspEl) inspEl.addEventListener("scroll", onViewportChange, { passive: true });
+
+  activeSingleTagDropdown = {
+    menuEl,
+    triggerEl,
+    pillEl,
+    cleanup: () => {
+      document.removeEventListener("pointerdown", onDocPointerDown, true);
+      document.removeEventListener("keydown", onDocKeyDown, true);
+      window.removeEventListener("resize", onViewportChange);
+      if (inspEl) inspEl.removeEventListener("scroll", onViewportChange);
+    },
+  };
+
+  // Focus active option (or first option / custom input) for immediate keyboard navigation
+  const activeOpt = menuEl.querySelector(".tag-switch-option.active");
+  const firstOpt = menuEl.querySelector(".tag-switch-option");
+  if (activeOpt) {
+    activeOpt.focus({ preventScroll: true });
+    activeOpt.scrollIntoView({ block: "nearest" });
+  } else if (firstOpt) {
+    firstOpt.focus({ preventScroll: true });
+  } else if (customInput) {
+    customInput.focus({ preventScroll: true });
+  }
+}
+
+function bindSingleTagSwitchers(insp, { targetType, targetId, ownTags }) {
+  insp.querySelectorAll("[data-switch-dim]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openSingleTagDropdown(btn, {
+        targetType,
+        targetId,
+        ownTags,
+        dimension: btn.dataset.switchDim,
+        currentVal: btn.dataset.switchVal,
+      });
+    });
+  });
+}
+
 function renderInspectorTagPill(tag, { rmAttr, highlightTagId = null }) {
   const toneCls = getDimToneClass(tag.dimension);
   if (tag.inherited) {
@@ -75,10 +376,33 @@ function renderInspectorTagPill(tag, { rmAttr, highlightTagId = null }) {
     `;
   }
   const highlightCls = highlightTagId != null && highlightTagId === tag.id ? " just-located" : "";
+  const isSingle = Boolean(findSingleTagRule(tag.dimension));
+  if (isSingle) {
+    const switchTitle = t("switchSingleTagTitle", { dim: tag.dimension, source: tag.source });
+    return `
+      <span class="tag-removable ${toneCls}${highlightCls} is-single-switch">
+        <button
+          type="button"
+          class="tag-switch-trigger"
+          data-switch-dim="${escapeHtml(tag.dimension)}"
+          data-switch-val="${escapeHtml(tag.name)}"
+          aria-haspopup="listbox"
+          aria-expanded="false"
+          title="${escapeHtml(switchTitle)}"
+        >
+          <span class="tag-switch-text">${escapeHtml(tag.full)}</span>
+          <svg class="tag-switch-caret" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="6 9 12 15 18 9"></polyline>
+          </svg>
+        </button>
+        <button type="button" class="tag-remove-btn" ${rmAttr}="${tag.id}" title="${escapeHtml(t("removeTagTitle"))}">&times;</button>
+      </span>
+    `;
+  }
   return `
     <span class="tag-removable ${toneCls}${highlightCls}" title="${escapeHtml(t("tagSourceTitle", { source: tag.source }))}">
       <span>${escapeHtml(tag.full)}</span>
-      <button type="button" ${rmAttr}="${tag.id}" title="${escapeHtml(t("removeTagTitle"))}">&times;</button>
+      <button type="button" class="tag-remove-btn" ${rmAttr}="${tag.id}" title="${escapeHtml(t("removeTagTitle"))}">&times;</button>
     </span>
   `;
 }
@@ -95,6 +419,7 @@ function bindInspectorLocateLinks(insp) {
 }
 
 export function renderInspector() {
+  closeSingleTagDropdown();
   if (isMobileViewport()) return;
   const insp = $("inspector");
 
@@ -162,9 +487,11 @@ export function renderInspector() {
       $("btn-insp-folder").addEventListener("click", () => api(`/api/files/${f.id}/reveal`, { method: "POST" }));
     }
     bindInspectorLocateLinks(insp);
+    bindSingleTagSwitchers(insp, { targetType: "file", targetId: f.id, ownTags: f.tags });
 
     insp.querySelectorAll("[data-rm-file-tag]").forEach((btn) => {
       btn.addEventListener("click", async () => {
+        closeSingleTagDropdown();
         await api(`/api/files/${f.id}/tags/${btn.dataset.rmFileTag}`, { method: "DELETE" });
         await refreshAll();
       });
@@ -285,6 +612,11 @@ export function renderInspector() {
       );
     }
     bindInspectorLocateLinks(insp);
+    bindSingleTagSwitchers(insp, {
+      targetType: "folder",
+      targetId: folder.id,
+      ownTags: folder.tags,
+    });
     $("chk-folder-series").addEventListener("change", async (e) => {
       await api(`/api/folders/${folder.id}/series`, {
         method: "POST",
@@ -312,6 +644,7 @@ export function renderInspector() {
     }
     insp.querySelectorAll("[data-rm-folder-tag]").forEach((btn) => {
       btn.addEventListener("click", async () => {
+        closeSingleTagDropdown();
         await api(`/api/folders/${folder.id}/tags/${btn.dataset.rmFolderTag}`, { method: "DELETE" });
         await refreshAll();
       });

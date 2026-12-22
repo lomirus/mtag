@@ -601,6 +601,7 @@ export function renderSettingsRootOptions() {
           method: "DELETE",
         });
         await refreshMeta();
+        renderInspector();
       } catch (err) {
         $("settings-rule-msg").textContent = err.message;
       }

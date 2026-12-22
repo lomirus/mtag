@@ -277,6 +277,7 @@ function initEvents() {
       $("input-rule-dim").value = "";
       $("input-rule-allow").value = "";
       await refreshMeta();
+      renderInspector();
     } catch (err) {
       msgEl.textContent = err.message;
     }
